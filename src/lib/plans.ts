@@ -49,14 +49,23 @@ export type BillingSummaryDto = {
   periodEnd: string; // ISO, when usage resets
   cancelAtPeriodEnd: boolean;
   razorpayConfigured: boolean; // false -> hide/disable Upgrade with an explanation
+  billingMode: BillingMode;
   payments: { id: string; amountPaise: number; currency: string; status: string; createdAt: string }[];
 };
 
+/**
+ * How Pro is sold. "subscription": Razorpay Subscriptions (auto-renew), used when RAZORPAY_PRO_PLAN_ID is set.
+ * "order": a one-time Razorpay Order per PRO_ORDER_DAYS of Pro, for accounts without the Subscriptions product.
+ */
+export type BillingMode = "subscription" | "order";
+
+/** Days of Pro bought by one order-mode payment. Paying again while Pro extends from the current end. */
+export const PRO_ORDER_DAYS = 30;
+
 /** POST /api/billing/subscribe response body. */
-export type SubscribeResponseDto = {
-  subscriptionId: string;
-  keyId: string; // public Razorpay key id for checkout.js
-};
+export type SubscribeResponseDto =
+  | { mode: "subscription"; subscriptionId: string; keyId: string }
+  | { mode: "order"; orderId: string; amountPaise: number; currency: "INR"; keyId: string };
 
 /** `details` of a 402 QUOTA_EXCEEDED error. */
 export type QuotaExceededDetails = {

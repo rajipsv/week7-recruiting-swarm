@@ -8,7 +8,25 @@ are in [BILLING_CONTRACTS.md](BILLING_CONTRACTS.md).
 | Plan | Price | Claude tokens per month | Where it lives |
 |---|---|---|---|
 | Free | ₹0 | 200,000 | `Plan` row only |
-| Pro | ₹999 / month (99,900 paise) | 5,000,000 | `Plan` row + Razorpay plan `RAZORPAY_PRO_PLAN_ID` |
+| Pro | ₹999 (99,900 paise) for 30 days, or ₹999 / month | 5,000,000 | `Plan` row; in subscription mode also the Razorpay plan `RAZORPAY_PRO_PLAN_ID` |
+
+### Two billing modes
+
+Many Razorpay accounts, including test-only ones, do not have the Subscriptions product. Without it you cannot
+create plans and Razorpay never sends `subscription.*` webhooks. So the app can sell Pro in two ways, and picks
+one from a single variable:
+
+| | Order mode (default) | Subscription mode |
+|---|---|---|
+| Chosen when | `RAZORPAY_PRO_PLAN_ID` is empty or unset | `RAZORPAY_PRO_PLAN_ID` is set |
+| What the recruiter buys | one Razorpay Order: ₹999 for 30 days of Pro | a monthly Razorpay Subscription |
+| Renewal | none. Pro ends on its own on the end date and the recruiter is back on Free | automatic every month |
+| Paying again while Pro | allowed: adds 30 days to the current end date | not allowed (already subscribed) |
+| Cancel button | not shown (nothing to cancel) | shown; cancels at the end of the period |
+| Billing page | Free: **Get Pro · ₹999 for 30 days**. Pro: "Pro until <date> (N days left)" and **Add 30 days · ₹999** | Free: **Upgrade to Pro · ₹999/mo**. Pro: "Renews on <date>" and **Cancel subscription** |
+| Webhook that makes the recruiter Pro | `order.paid` | `subscription.activated` / `subscription.charged` |
+| Env vars | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | the same three plus `RAZORPAY_PRO_PLAN_ID` |
+| Needs the Razorpay Subscriptions product | no | yes |
 
 - The billed party is the recruiter (Clerk user id, the same as `Job.recruiterId`).
 - Each Claude call records a `UsageEvent` (input + output tokens, plus cache tokens if any) and adds the
@@ -18,12 +36,16 @@ are in [BILLING_CONTRACTS.md](BILLING_CONTRACTS.md).
   shows used/quota with an **Upgrade to Pro** link to `/dashboard/billing`.
 - The pipeline checks again before each Claude call. If the limit is hit mid-run, the application goes to
   `FAILED` with "Monthly token limit reached". After upgrading, the Retry button resumes it.
-- Periods: Free uses the UTC calendar month (`[1st 00:00Z, next 1st 00:00Z)`). Pro uses Razorpay's
-  `current_start`/`current_end`. Usage rows are keyed by period start, so a new period starts at 0 without any
-  reset job.
-- A recruiter counts as Pro only when `tier = PRO` and status is `ACTIVE`, `AUTHENTICATED` or `PENDING`.
+- Periods: Free uses the UTC calendar month (`[1st 00:00Z, next 1st 00:00Z)`). Pro uses
+  `currentPeriodStart/End`: in order mode from the first payment to the paid end date (an extension keeps the
+  start and moves the end); in subscription mode Razorpay's `current_start`/`current_end`. Usage rows are keyed
+  by period start, so a new period starts at 0 without any reset job.
+- A recruiter counts as Pro only when `tier = PRO`, status is `ACTIVE`, `AUTHENTICATED` or `PENDING`, and the
+  period end has not passed. The last rule is what ends order-mode Pro: no webhook fires when the 30 days run out.
 - The webhook decides the tier. Checkout plus `/api/billing/verify` only confirms the payment signature; the
-  tier flips to Pro when `subscription.activated` or `subscription.charged` arrives.
+  tier flips to Pro when `order.paid` (order mode) or `subscription.activated` / `subscription.charged`
+  (subscription mode) arrives. After paying, the billing page checks `/api/billing` every 3 seconds for up to
+  30 seconds until the change shows up.
 
 ### Why Free is not a Razorpay plan
 
@@ -38,32 +60,48 @@ user never goes through checkout and never has a Razorpay customer or subscripti
    ```
    RAZORPAY_KEY_ID=rzp_test_...
    RAZORPAY_KEY_SECRET=...
-   NEXT_PUBLIC_RAZORPAY_KEY_ID=rzp_test_...   # same value as RAZORPAY_KEY_ID
+   RAZORPAY_WEBHOOK_SECRET=...   # the string you type in section 2
    ```
-3. Create the Pro plan:
+   The key id reaches the browser through the checkout response, so there is no `NEXT_PUBLIC_` variable.
+3. **Order mode (no Subscriptions product):** stop here. Leave `RAZORPAY_PRO_PLAN_ID` unset. No Razorpay plan
+   is needed; the price comes from the `Plan` PRO row (₹999).
+4. **Subscription mode (only if your account has Subscriptions):** create the Pro plan:
    ```bash
    npm run razorpay:setup
    ```
    The script is idempotent. It reuses an existing plan tagged `notes.app = "recruiting-swarm"` with amount
    99,900 paise, or creates one (monthly, ₹999, INR). It prints the plan id and, when `DATABASE_URL` is set,
-   saves it on the `Plan` PRO row.
-4. Put the printed id in `.env.local` as `RAZORPAY_PRO_PLAN_ID=plan_...`.
-5. On Vercel, add the same five variables to the Production environment (and Preview if you test there), then
-   redeploy.
+   saves it on the `Plan` PRO row. Put the printed id in `.env.local` as `RAZORPAY_PRO_PLAN_ID=plan_...`.
+   Setting this variable is what switches the app to subscription mode.
+5. On Vercel, add the same variables (three for order mode, four for subscription mode) to the Production
+   environment (and Preview if you test there), then redeploy.
 
-Without `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` and `RAZORPAY_PRO_PLAN_ID`, the billing page still shows usage
-but the Upgrade button is disabled with an explanation. With `FIXTURE_MODE=1`, subscribe returns a fake
-`sub_fixture_…` id and no Razorpay call is made.
+Vercel note: if you mark a variable **Sensitive** (shown as "Secret"), Vercel does not allow it in the
+Development environment and `vercel env pull` cannot download its value. That is expected. For local work,
+type the Razorpay values into `.env.local` yourself.
+
+Without `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`, the billing page still shows usage but the buy button is
+disabled with an explanation. With `FIXTURE_MODE=1`, no Razorpay call is made: subscribe returns a fake
+`order_fixture_…` id (order mode) or `sub_fixture_…` id (subscription mode). Real checkout cannot complete with
+a fake id; use a signed webhook (section 4) to simulate the payment.
 
 Never paste keys or the webhook secret into code, issues or logs. `.env.example` keeps empty placeholders only.
 
 ## 2. Webhook setup
 
 1. In the Razorpay Dashboard (Test Mode), go to **Account & Settings → Webhooks → Add New Webhook**.
-2. Webhook URL: `https://<production-domain>/api/razorpay/webhook`
+2. Webhook URL: `https://week7-recruiting-swarm.vercel.app/api/razorpay/webhook`
 3. Secret: type a long random string. Save the same value as `RAZORPAY_WEBHOOK_SECRET` in Vercel (and in
    `.env.local` if you test locally through a tunnel).
-4. Tick these events:
+4. Tick the events for your mode.
+
+   **Order mode:**
+   - `order.paid`
+   - `payment.failed`
+
+   `payment.captured` is not needed: `order.paid` is the only event that grants Pro days.
+
+   **Subscription mode:**
    - `subscription.authenticated`
    - `subscription.activated`
    - `subscription.charged`
@@ -87,6 +125,7 @@ only a database failure returns 5xx.
 
 | Event | Result |
 |---|---|
+| `order.paid` (order mode) | tier `PRO`, `ACTIVE`, end date = later of (now, current end if still Pro) + 30 days; stores a `Payment`. Ignored if the order's `notes.purpose` is not `pro_days` or the amount is below the Pro price (the payment is still stored). The same payment id never adds days twice |
 | `subscription.authenticated` | status `AUTHENTICATED` (tier unchanged) |
 | `subscription.activated`, `.charged`, `.resumed` | `ACTIVE`, tier `PRO`, period from Razorpay; `.charged` also stores a `Payment` |
 | `subscription.pending` | `PENDING`, stays Pro while Razorpay retries the charge |
@@ -122,7 +161,9 @@ the quota and billing-history examples below; the app shows them only to a Clerk
 
 ## 4. Checking each W08 success criterion
 
-The W08 brief is not in this repo. The checks below cover the behaviour in BILLING_CONTRACTS.md.
+The W08 brief is not in this repo. The checks below cover the behaviour in BILLING_CONTRACTS.md. Each paid
+criterion has an order-mode check (use this if your Razorpay account has no Subscriptions) and a
+subscription-mode check.
 
 ### Free users get a monthly token quota, and usage is metered
 1. `npm run db:seed`, then `npm run dev` with `E2E_BYPASS_CLERK=1`, `NEXT_PUBLIC_E2E_BYPASS=1`,
@@ -139,8 +180,28 @@ The W08 brief is not in this repo. The checks below cover the behaviour in BILLI
    **Upgrade to Pro** link to `/dashboard/billing`, a 402 `QUOTA_EXCEEDED` response, and no new application.
    Re-seed to restore 20,000.
 
-### A recruiter can upgrade to Pro with Razorpay (test mode)
-1. Complete sections 1 and 2, deploy to production, and sign in as a real Clerk user.
+### A recruiter can upgrade to Pro with Razorpay (test mode), order mode
+1. Complete sections 1 and 2 with `RAZORPAY_PRO_PLAN_ID` unset, tick `order.paid` and `payment.failed`,
+   deploy to production, and sign in as a real Clerk user.
+2. Billing shows a note that Pro does not renew automatically. Click **Get Pro · ₹999 for 30 days**. Razorpay
+   checkout opens with "Pro · 30 days" and ₹999. Pay with a test card or UPI (section 5).
+3. The page shows "Payment received — activating Pro…" and polls. When `order.paid` arrives it shows
+   "Pro is active until <date>", the status line "Pro until <date> (30 days left)", 5,000,000 tokens, and an
+   **Add 30 days · ₹999** button. There is no Cancel button.
+4. Razorpay Dashboard → Webhooks → your webhook: an `order.paid` delivery with response 200.
+5. Billing history lists the ₹999 payment with status `captured`. In SQL,
+   `select tier, status, "currentPeriodEnd" from "Subscription" where "ownerId"='<clerk user id>';` shows
+   `PRO`, `ACTIVE` and an end about 30 days from the payment.
+
+### Buying more days extends Pro, order mode
+1. As the Pro user above, click **Add 30 days · ₹999** and pay.
+2. The page shows "Payment received — adding 30 days…" and keeps polling until the end date moves, then says
+   "Payment received. Pro now runs until <date>". The new date is the old end date plus 30 days.
+3. Billing history now has two ₹999 payments.
+
+### A recruiter can upgrade to Pro with Razorpay (test mode), subscription mode
+1. Complete sections 1 and 2 with `RAZORPAY_PRO_PLAN_ID` set, deploy to production, and sign in as a real Clerk
+   user.
 2. Billing → **Upgrade to Pro** → Razorpay checkout opens. Pay with a test card or UPI (section 5).
 3. The page shows "Payment received — activating Pro…" and polls. Within a few seconds the webhook arrives and
    the page shows Pro, 5,000,000 tokens, and the next renewal date.
@@ -149,10 +210,11 @@ The W08 brief is not in this repo. The checks below cover the behaviour in BILLI
 5. Billing history lists the ₹999 payment with status `captured`.
 
 ### The webhook is the source of truth and is safe to replay
-1. From the Razorpay Dashboard, resend a delivered event: the response is 200 with `duplicate: true`, nothing
-   changes.
+1. From the Razorpay Dashboard, resend a delivered event (in order mode, the `order.paid` from above): the
+   response is 200 with `duplicate: true`, nothing changes. Even an `order.paid` with a new event id but the
+   same payment id does not add days again, because that payment is already stored.
 2. Send a request with a wrong signature, e.g.
-   `curl -i -X POST https://<production-domain>/api/razorpay/webhook -H 'x-razorpay-signature: bad' -d '{}'`:
+   `curl -i -X POST https://week7-recruiting-swarm.vercel.app/api/razorpay/webhook -H 'x-razorpay-signature: bad' -d '{}'`:
    the response is 401 `INVALID_SIGNATURE`.
 3. Locally you can sign a sample payload from `fixtures/razorpay/` yourself:
    ```bash
@@ -166,10 +228,21 @@ The W08 brief is not in this repo. The checks below cover the behaviour in BILLI
 
 ### Pro has the larger quota
 1. Sign in as a Pro user (after the upgrade above), or look at `user_seed_pro` in SQL.
-2. Billing shows 1,200,000 / 5,000,000 and a period that follows the Razorpay cycle, not the calendar month.
+2. Billing shows x / 5,000,000 (1,200,000 / 5,000,000 for `user_seed_pro`) and a period that runs to the Pro
+   end date, not the calendar month.
 3. Uploads go through while used + 12,000 per resume stays within 5,000,000.
 
-### Cancel, failed renewals and downgrade
+### Pro ends and the recruiter goes back to Free, order mode
+1. There is nothing to cancel: the billing page has no Cancel button, and `POST /api/billing/cancel` returns
+   409 `CONFLICT` ("Nothing to cancel: Pro ends on its own").
+2. To check the end without waiting 30 days, move the end date into the past for your test user:
+   `update "Subscription" set "currentPeriodEnd" = now() - interval '1 minute' where "ownerId"='<clerk user id>';`
+3. Reload billing: the plan is Free, the quota is 200,000 and **Get Pro · ₹999 for 30 days** is back. No
+   webhook is involved; the app treats a passed end date as Free.
+4. A failed payment (UPI `failure@razorpay`) sends `payment.failed`: it shows in billing history with status
+   `failed` and the tier does not change.
+
+### Cancel, failed renewals and downgrade, subscription mode
 1. Billing → **Cancel** → confirm in the dialog. Pro stays until the period ends (`cancelAtPeriodEnd`), and the
    page says when it ends.
 2. In the Razorpay Dashboard (Subscriptions), you can cancel immediately, pause or halt a test subscription. The
@@ -179,8 +252,12 @@ The W08 brief is not in this repo. The checks below cover the behaviour in BILLI
 
 ### Usage resets each period without a job
 1. Free: on the 1st (UTC) the app looks up a new `UsagePeriod` row, which starts at 0.
-2. Pro: after `subscription.charged` moves `currentPeriodStart` forward, usage starts at 0 for the new cycle.
-3. To check without waiting, move `Subscription.currentPeriodStart/End` for a test Pro user forward, or check
+2. Pro, order mode: the first payment starts a Pro period at 0. When Pro ends, the recruiter is back on the Free
+   calendar month, which has its own row. An extension keeps the same Pro period (same start), so usage does
+   not reset when you add days.
+3. Pro, subscription mode: after `subscription.charged` moves `currentPeriodStart` forward, usage starts at 0
+   for the new cycle.
+4. To check without waiting, move `Subscription.currentPeriodStart/End` for a test Pro user forward, or check
    the unit tests (`npm test -- quota subscription`).
 
 ## 5. Razorpay test payments
@@ -196,7 +273,7 @@ Test mode never moves real money. Razorpay updates its test numbers from time to
 | UPI | `failure@razorpay` | failure |
 
 For cards use any future expiry date, any CVV, and any name. Razorpay then shows a test bank page: choose
-**Success** or **Failure**. Subscriptions need a card that supports recurring payments; if checkout says the
+**Success** or **Failure**. Order mode accepts any of the methods above. Subscriptions need a card that supports recurring payments; if checkout says the
 card is not supported for subscriptions, pick one marked for recurring/subscriptions on the page linked above.
 
 ## E2E

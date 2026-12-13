@@ -57,6 +57,19 @@ export function verifyCheckoutSignature(
   }
 }
 
+/** Checkout handler signature for orders = hex HMAC-SHA256 of `${orderId}|${paymentId}` with the key secret. */
+export function verifyOrderSignature(
+  i: { orderId: string; paymentId: string; signature: string },
+  keySecret: string,
+): boolean {
+  try {
+    if (!i?.orderId || !i.paymentId || !keySecret) return false;
+    return safeEqualHex(hmacHex(keySecret, `${i.orderId}|${i.paymentId}`), i.signature);
+  } catch {
+    return false;
+  }
+}
+
 /** Extracts a loggable description from a Razorpay SDK error (it rejects with plain objects, not Errors). Never includes secrets. */
 export function describeRazorpayError(err: unknown): { statusCode?: string | number; code?: string; description: string } {
   if (err && typeof err === "object" && "error" in err) {

@@ -63,6 +63,24 @@ describe("effectiveTier", () => {
     expect(effectiveTier({ tier: "PRO", status })).toBe(tier);
   });
 
+  it("expires once currentPeriodEnd <= now", () => {
+    const end = new Date("2026-12-20T00:00:00Z");
+    const row = { tier: "PRO", status: "ACTIVE", currentPeriodEnd: end } as const;
+    expect(effectiveTier(row, new Date("2026-12-19T23:59:59.999Z"))).toBe("PRO");
+    expect(effectiveTier(row, end)).toBe("FREE");
+    expect(effectiveTier(row, new Date("2027-01-01T00:00:00Z"))).toBe("FREE");
+  });
+
+  it("no end date (or null) never expires; default now is the current time", () => {
+    expect(effectiveTier({ tier: "PRO", status: "ACTIVE", currentPeriodEnd: null }, new Date("2099-01-01"))).toBe("PRO");
+    expect(effectiveTier({ tier: "PRO", status: "ACTIVE", currentPeriodEnd: new Date(Date.now() + 60_000) })).toBe("PRO");
+    expect(effectiveTier({ tier: "PRO", status: "ACTIVE", currentPeriodEnd: new Date(Date.now() - 60_000) })).toBe("FREE");
+  });
+
+  it("an unexpired period does not rescue a non-granting status", () => {
+    expect(effectiveTier({ tier: "PRO", status: "HALTED", currentPeriodEnd: new Date("2099-01-01") }, new Date("2026-12-13"))).toBe("FREE");
+  });
+
   it("FREE stays FREE whatever the status", () => {
     expect(effectiveTier({ tier: "FREE", status: "ACTIVE" })).toBe("FREE");
     expect(effectiveTier({ tier: "FREE", status: "AUTHENTICATED" })).toBe("FREE");
@@ -122,7 +140,7 @@ describe("getSubscription", () => {
     expect(iso(s.periodStart)).toBe("2026-12-01T00:00:00.000Z");
   });
 
-  it("a stale PRO period (renewal webhook late) falls back to the calendar month", async () => {
+  it("an ended PRO period (order expired, or renewal webhook late) is FREE on the calendar month", async () => {
     subFind.mockResolvedValue({
       tier: "PRO",
       status: "PENDING",
@@ -132,8 +150,32 @@ describe("getSubscription", () => {
       razorpaySubscriptionId: "sub_1",
     });
     const s = await getSubscription("u1", now);
-    expect(s.tier).toBe("PRO");
+    expect(s).toMatchObject({ tier: "FREE", tokenQuota: 200_000, status: "PENDING" });
     expect(iso(s.periodStart)).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("order-mode PRO (no subscription id) uses its paid window as the usage period", async () => {
+    subFind.mockResolvedValue({
+      tier: "PRO",
+      status: "ACTIVE",
+      currentPeriodStart: new Date("2026-12-01T09:00:00Z"),
+      currentPeriodEnd: new Date("2027-01-30T09:00:00Z"), // extended once: 60 days
+      cancelAtPeriodEnd: false,
+      razorpaySubscriptionId: null,
+    });
+    const s = await getSubscription("u1", now);
+    expect(s).toMatchObject({ tier: "PRO", tokenQuota: 5_000_000 });
+    expect(iso(s.periodStart)).toBe("2026-12-01T09:00:00.000Z");
+    expect(iso(s.periodEnd)).toBe("2027-01-30T09:00:00.000Z");
+  });
+
+  it("order-mode PRO flips to FREE exactly at currentPeriodEnd", async () => {
+    const end = new Date("2026-12-31T09:00:00Z");
+    subFind.mockResolvedValue({ tier: "PRO", status: "ACTIVE", currentPeriodStart: new Date("2026-12-01T09:00:00Z"), currentPeriodEnd: end, cancelAtPeriodEnd: false, razorpaySubscriptionId: null });
+    expect((await getSubscription("u1", new Date(end.getTime() - 1))).tier).toBe("PRO");
+    const after = await getSubscription("u1", end);
+    expect(after.tier).toBe("FREE");
+    expect(iso(after.periodStart)).toBe("2026-12-01T00:00:00.000Z");
   });
 
   it("a halted PRO row is FREE with the free quota and calendar month, keeping its status", async () => {

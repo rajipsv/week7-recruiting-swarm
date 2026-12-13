@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyRazorpayEvent,
   DEFAULT_SUBSCRIPTION_STATE,
+  orderIdFromPayload,
   ownerIdFromPayload,
   subscriptionIdFromPayload,
   type RazorpayWebhookEvent,
@@ -121,7 +122,7 @@ describe("applyRazorpayEvent mapping", () => {
   });
 
   it("unknown event: changed false, no payment", () => {
-    const r = applyRazorpayEvent(proActive, { event: "order.paid", created_at: T0 + 999, payload: {} });
+    const r = applyRazorpayEvent(proActive, { event: "payment.captured", created_at: T0 + 999, payload: fixture("order.paid").payload });
     expect(r).toEqual({ next: proActive, changed: false });
   });
 });
@@ -166,11 +167,134 @@ describe("payload helpers", () => {
     expect(ownerIdFromPayload(fixture("payment.failed").payload)).toBe("user_seed_free_limit");
     expect(ownerIdFromPayload({ subscription: { entity: { notes: [] } } })).toBeNull();
     expect(ownerIdFromPayload(undefined)).toBeNull();
+    expect(ownerIdFromPayload({ order: { entity: { notes: { ownerId: " user_o " } } } })).toBe("user_o");
+    expect(orderIdFromPayload(fixture("order.paid").payload)).toBe("order_test_Pro01ABCDEF");
   });
 
   it("reads the subscription id from the subscription or payment entity", () => {
     expect(subscriptionIdFromPayload(fixture("subscription.charged").payload)).toBe("sub_test_Pro01ABCDEFGH");
     expect(subscriptionIdFromPayload({ payment: { entity: { subscription_id: "sub_p" } } })).toBe("sub_p");
     expect(subscriptionIdFromPayload(fixture("payment.failed").payload)).toBeNull();
+  });
+});
+
+describe("applyRazorpayEvent order.paid", () => {
+  const PAID_AT = 1799798900; // fixture created_at
+  const DAY = 86400;
+  const PAYMENT = { id: "pay_test_Order01ABCDE", amountPaise: 99900, currency: "INR", status: "captured" };
+  const orderPaid = (mut: (e: RazorpayWebhookEvent) => void = () => {}) => {
+    const e = fixture("order.paid");
+    mut(e);
+    return e;
+  };
+
+  it("reads ownerId from the order notes", () => {
+    expect(ownerIdFromPayload(fixture("order.paid").payload)).toBe("user_seed_free_limit");
+    expect(subscriptionIdFromPayload(fixture("order.paid").payload)).toBeNull();
+  });
+
+  it("Free -> PRO/ACTIVE for 30 days from the event, with the payment record", () => {
+    const r = applyRazorpayEvent({ ...DEFAULT_SUBSCRIPTION_STATE, cancelAtPeriodEnd: true }, orderPaid());
+    expect(r.changed).toBe(true);
+    expect(r.next).toEqual({
+      tier: "PRO",
+      status: "ACTIVE",
+      currentPeriodStart: d(PAID_AT),
+      currentPeriodEnd: d(PAID_AT + 30 * DAY),
+      cancelAtPeriodEnd: false,
+      lastEventAt: d(PAID_AT),
+    });
+    expect(r.payment).toEqual(PAYMENT);
+  });
+
+  it("Pro with a future end extends from that end and keeps the period start", () => {
+    const prev: SubscriptionState = {
+      tier: "PRO",
+      status: "ACTIVE",
+      currentPeriodStart: d(PAID_AT - 20 * DAY),
+      currentPeriodEnd: d(PAID_AT + 10 * DAY),
+      cancelAtPeriodEnd: false,
+      lastEventAt: d(PAID_AT - 20 * DAY),
+    };
+    const r = applyRazorpayEvent(prev, orderPaid());
+    expect(r.changed).toBe(true);
+    expect(r.next.currentPeriodStart).toEqual(d(PAID_AT - 20 * DAY));
+    expect(r.next.currentPeriodEnd).toEqual(d(PAID_AT + 40 * DAY));
+    expect(r.next.lastEventAt).toEqual(d(PAID_AT));
+  });
+
+  it("Pro that already expired starts again at the event", () => {
+    const prev: SubscriptionState = {
+      tier: "PRO",
+      status: "ACTIVE",
+      currentPeriodStart: d(PAID_AT - 40 * DAY),
+      currentPeriodEnd: d(PAID_AT - 10 * DAY),
+      cancelAtPeriodEnd: false,
+      lastEventAt: d(PAID_AT - 40 * DAY),
+    };
+    const r = applyRazorpayEvent(prev, orderPaid());
+    expect(r.next.currentPeriodStart).toEqual(d(PAID_AT));
+    expect(r.next.currentPeriodEnd).toEqual(d(PAID_AT + 30 * DAY));
+  });
+
+  it("a PRO row whose status no longer grants Pro starts at the event", () => {
+    const prev: SubscriptionState = { ...proActive, status: "HALTED", currentPeriodEnd: d(PAID_AT + 5 * DAY) };
+    const r = applyRazorpayEvent(prev, orderPaid());
+    expect(r.next).toMatchObject({ tier: "PRO", status: "ACTIVE", currentPeriodStart: d(PAID_AT), currentPeriodEnd: d(PAID_AT + 30 * DAY) });
+  });
+
+  it("wrong amount: records the payment, no state change", () => {
+    const r = applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, orderPaid((e) => {
+      e.payload.order!.entity!.amount_paid = 100;
+      e.payload.payment!.entity!.amount = 100;
+    }));
+    expect(r.changed).toBe(false);
+    expect(r.next).toBe(DEFAULT_SUBSCRIPTION_STATE);
+    expect(r.payment).toEqual({ ...PAYMENT, amountPaise: 100 });
+  });
+
+  it("uses the configured Pro price for the amount check", () => {
+    expect(applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, orderPaid(), { proPricePaise: 199_900 }).changed).toBe(false);
+    expect(applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, orderPaid(), { proPricePaise: 49_900 }).changed).toBe(true);
+  });
+
+  it("wrong or missing purpose: records the payment, no state change", () => {
+    for (const notes of [{ ownerId: "user_seed_free_limit", purpose: "donation" }, [], null]) {
+      const r = applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, orderPaid((e) => {
+        e.payload.order!.entity!.notes = notes as never;
+      }));
+      expect(r.changed).toBe(false);
+      expect(r.payment).toEqual(PAYMENT);
+    }
+  });
+
+  it("notes.days cannot lengthen the grant beyond PRO_ORDER_DAYS", () => {
+    const r = applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, orderPaid((e) => {
+      (e.payload.order!.entity!.notes as Record<string, unknown>).days = "365";
+    }));
+    expect(r.next.currentPeriodEnd).toEqual(d(PAID_AT + 30 * DAY));
+  });
+
+  it("out-of-order: an older order.paid still credits its days and lastEventAt does not go back", () => {
+    // A newer payment (B) was applied first; the older one (A) arrives late. Both are separate purchases.
+    const prev: SubscriptionState = {
+      tier: "PRO",
+      status: "ACTIVE",
+      currentPeriodStart: d(PAID_AT + DAY),
+      currentPeriodEnd: d(PAID_AT + 31 * DAY),
+      cancelAtPeriodEnd: false,
+      lastEventAt: d(PAID_AT + DAY),
+    };
+    const r = applyRazorpayEvent(prev, orderPaid());
+    expect(r.changed).toBe(true);
+    expect(r.next.currentPeriodEnd).toEqual(d(PAID_AT + 61 * DAY));
+    expect(r.next.currentPeriodStart).toEqual(d(PAID_AT + DAY));
+    expect(r.next.lastEventAt).toEqual(d(PAID_AT + DAY));
+    expect(r.payment).toEqual(PAYMENT);
+  });
+
+  it("payment.captured is ignored (order.paid is the single source)", () => {
+    const e = orderPaid((x) => void (x.event = "payment.captured"));
+    expect(applyRazorpayEvent(DEFAULT_SUBSCRIPTION_STATE, e)).toEqual({ next: DEFAULT_SUBSCRIPTION_STATE, changed: false });
   });
 });

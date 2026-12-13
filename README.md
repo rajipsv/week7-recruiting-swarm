@@ -62,17 +62,26 @@ Regenerate the synthetic resume PDFs with `npm run fixtures:pdf`. The people in 
 
 ## Billing (Free/Pro)
 
-Recruiters pay for the Claude tokens the pipeline spends on them. Payments go through Razorpay subscriptions; usage and quota live in Postgres.
+Recruiters pay for the Claude tokens the pipeline spends on them. Payments go through Razorpay; usage and quota live in Postgres.
 
 | Plan | Price | Claude tokens per month |
 |---|---|---|
 | Free | ₹0 | 200,000 (about 16 resumes) |
-| Pro | ₹999 / month | 5,000,000 (about 400 resumes) |
+| Pro | ₹999 for 30 days (order mode) or ₹999 / month (subscription mode) | 5,000,000 (about 400 resumes) |
+
+Pro is sold in one of two modes. The app picks the mode from one variable:
+
+| Mode | When | How Pro works | Env vars |
+|---|---|---|---|
+| **Order** (default) | `RAZORPAY_PRO_PLAN_ID` is empty | One-time Razorpay Order. Each ₹999 payment adds 30 days of Pro. No auto-renew: Pro ends on its own and the recruiter goes back to Free. Paying again while Pro adds 30 days to the current end date. Works on accounts without the Razorpay Subscriptions product. | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` |
+| **Subscription** | `RAZORPAY_PRO_PLAN_ID` is set | Razorpay Subscriptions, renews monthly, can be cancelled from the billing page. Needs the Subscriptions product on the Razorpay account. | the three above, plus `RAZORPAY_PRO_PLAN_ID` |
+
+Webhook URL for both modes: `https://week7-recruiting-swarm.vercel.app/api/razorpay/webhook`. Events to tick: in order mode `order.paid` and `payment.failed`; in subscription mode the `subscription.*` events listed in [docs/BILLING.md](docs/BILLING.md) and `payment.failed`.
 
 - Every Claude call (resume parse, outreach draft) records a `UsageEvent` and adds its input + output tokens to the recruiter's `UsagePeriod`. Voyage embeddings are recorded with 0 billed tokens.
 - Before work starts, an upload reserves an estimate of 12,000 tokens per resume. If that would go over the quota, the API returns `402 QUOTA_EXCEEDED` and the dashboard shows an **Upgrade to Pro** link. The pipeline also checks before each Claude call; an application stopped there shows "Monthly token limit reached" and can be retried after upgrading.
-- Free periods are UTC calendar months. Pro periods follow the Razorpay billing cycle. A new period starts at 0; there is no reset job.
-- Free is only a row in our `Plan` table, because Razorpay does not allow zero-amount plans. Pro is a Razorpay plan created with `npm run razorpay:setup`.
+- Free periods are UTC calendar months. Pro periods run from payment to the paid end date (order mode) or follow the Razorpay billing cycle (subscription mode). A new period starts at 0; there is no reset job.
+- Free is only a row in our `Plan` table, because Razorpay does not allow zero-amount plans. In subscription mode Pro is also a Razorpay plan, created with `npm run razorpay:setup`; order mode needs no Razorpay plan.
 - The Razorpay webhook (`/api/razorpay/webhook`) is the source of truth for the tier: checkout alone does not make anyone Pro.
 
 Setup, webhook configuration, seeded demo users and how to test each step: [docs/BILLING.md](docs/BILLING.md). Module contracts: [docs/BILLING_CONTRACTS.md](docs/BILLING_CONTRACTS.md).
@@ -96,9 +105,10 @@ The project is linked as `recruiting-swarm`. The `vercel-build` script runs `pri
 | `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY` | for real parsing/scoring | fixture behaviour without them |
 | `SENDGRID_API_KEY`, `SENDGRID_FROM`, `SENDGRID_WEBHOOK_PUBLIC_KEY` | key and sender for real email; webhook key for delivery tracking | without the key and a verified sender, approved applications fail with "Email is not set up". `FIXTURE_MODE=1` logs emails instead |
 | `APP_URL` | no | defaults to the Vercel production / preview URL |
-| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for billing | Razorpay API keys (test mode keys start with `rzp_test_`). Without them, Upgrade is disabled with an explanation |
-| `RAZORPAY_PRO_PLAN_ID` | for billing | the Pro plan id printed by `npm run razorpay:setup` |
-| `RAZORPAY_WEBHOOK_SECRET` | for billing | the secret you type when creating the webhook in the Razorpay Dashboard; unsigned or wrongly signed webhooks get 401 |
-| `NEXT_PUBLIC_RAZORPAY_KEY_ID` | for billing | same value as `RAZORPAY_KEY_ID` (public; used by checkout) |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for billing (both modes) | Razorpay API keys (test mode keys start with `rzp_test_`). Without them, the buy button is disabled with an explanation. The key id reaches the browser through the checkout response, so there is no `NEXT_PUBLIC_` copy |
+| `RAZORPAY_WEBHOOK_SECRET` | for billing (both modes) | the secret you type when creating the webhook in the Razorpay Dashboard; unsigned or wrongly signed webhooks get 401 |
+| `RAZORPAY_PRO_PLAN_ID` | subscription mode only | the Pro plan id printed by `npm run razorpay:setup`. Leave it unset for order mode (one-time 30-day payments) |
+
+If you add the Razorpay variables as Vercel **Sensitive** ("Secret") variables, `vercel env pull` cannot download them and Vercel does not allow them in the Development environment. Put them in `.env.local` by hand for local work.
 
 Google Calendar needs custom Google OAuth credentials on the Clerk Google connection, with the `calendar.events` and `calendar.freebusy` scopes. Clerk's shared development credentials cannot return Google tokens, so without custom credentials an approved application fails before the invite is sent. Recruiters who linked Google before the switch must connect it again. Set `FIXTURE_MODE=1` to demo scheduling without Google (this also turns Anthropic, Voyage and SendGrid into fixtures).

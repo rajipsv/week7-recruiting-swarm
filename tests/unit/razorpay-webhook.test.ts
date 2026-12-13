@@ -6,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => {
   const m = {
     webhookEvent: { create: vi.fn() },
-    subscription: { findUnique: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
-    payment: { upsert: vi.fn() },
+    subscription: { findUnique: vi.fn(), updateMany: vi.fn(), upsert: vi.fn(), create: vi.fn() },
+    payment: { upsert: vi.fn(), findUnique: vi.fn() },
+    plan: { findUnique: vi.fn() },
     $transaction: vi.fn(),
   };
   // Interactive transaction: the callback receives the same mocked client.
@@ -53,6 +54,9 @@ beforeEach(() => {
   db.subscription.updateMany.mockReset().mockResolvedValue({ count: 1 });
   db.subscription.upsert.mockReset().mockResolvedValue({});
   db.payment.upsert.mockReset().mockResolvedValue({});
+  db.payment.findUnique.mockReset().mockResolvedValue(null);
+  db.subscription.create.mockReset().mockResolvedValue({});
+  db.plan.findUnique.mockReset().mockResolvedValue(null);
   db.$transaction.mockClear();
   logs = [];
   vi.spyOn(console, "log").mockImplementation((s: string) => void logs.push(String(s)));
@@ -227,5 +231,129 @@ describe("POST /api/razorpay/webhook", () => {
     expect(all).not.toContain(SECRET);
     expect(all).not.toContain("recruiter@example.com");
     expect(all).not.toContain("+919000090000");
+  });
+
+  describe("order.paid (order mode)", () => {
+    const PAID_AT = 1799798900;
+    const DAY = 86400;
+    const ORDER_PAY = "pay_test_Order01ABCDE";
+    const orderRow = (over: Record<string, unknown> = {}) => ({
+      ...existingRow,
+      tier: "FREE",
+      status: "ACTIVE",
+      razorpaySubscriptionId: null,
+      ...over,
+    });
+    const byOwner = (row: unknown) =>
+      db.subscription.findUnique.mockImplementation(async ({ where }: { where: Record<string, string> }) =>
+        where.ownerId === OWNER ? row : null,
+      );
+
+    it("Free owner: grants 30 days of PRO, records the payment unlinked from any subscription", async () => {
+      byOwner(orderRow({ razorpaySubscriptionId: "sub_old_attempt" }));
+      const res = await POST(signed("order.paid", "evt_O1"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ data: { result: "applied", changed: true, tier: "PRO", status: "ACTIVE", paymentId: ORDER_PAY } });
+
+      expect(db.payment.findUnique).toHaveBeenCalledWith({ where: { id: ORDER_PAY }, select: { status: true } });
+      const upd = db.subscription.updateMany.mock.calls[0][0];
+      // optimistic lock on the row as read, not the lastEventAt guard
+      expect(upd.where).toEqual({ ownerId: OWNER, currentPeriodEnd: null, lastEventAt: null });
+      expect(upd.data).toEqual({
+        tier: "PRO",
+        status: "ACTIVE",
+        currentPeriodStart: new Date(PAID_AT * 1000),
+        currentPeriodEnd: new Date((PAID_AT + 30 * DAY) * 1000),
+        cancelAtPeriodEnd: false,
+        lastEventAt: new Date(PAID_AT * 1000),
+      });
+      expect(db.payment.upsert.mock.calls[0][0].create).toEqual({
+        id: ORDER_PAY,
+        amountPaise: 99900,
+        currency: "INR",
+        status: "captured",
+        ownerId: OWNER,
+        razorpaySubscriptionId: null,
+      });
+      const stored = db.webhookEvent.create.mock.calls[0][0].data.payload;
+      expect(stored).toMatchObject({ orderId: "order_test_Pro01ABCDEF", paymentId: ORDER_PAY, ownerId: OWNER });
+    });
+
+    it("Pro with a future end: extends from the current end", async () => {
+      const end = new Date((PAID_AT + 5 * DAY) * 1000);
+      const start = new Date((PAID_AT - 25 * DAY) * 1000);
+      byOwner(orderRow({ tier: "PRO", currentPeriodStart: start, currentPeriodEnd: end, lastEventAt: start }));
+      await POST(signed("order.paid"));
+      const upd = db.subscription.updateMany.mock.calls[0][0];
+      expect(upd.where).toEqual({ ownerId: OWNER, currentPeriodEnd: end, lastEventAt: start });
+      expect(upd.data).toMatchObject({ currentPeriodStart: start, currentPeriodEnd: new Date((PAID_AT + 35 * DAY) * 1000) });
+    });
+
+    it("no Subscription row: creates one from notes.ownerId", async () => {
+      db.subscription.findUnique.mockResolvedValue(null);
+      const res = await POST(signed("order.paid"));
+      expect(res.status).toBe(200);
+      expect(db.subscription.create.mock.calls[0][0].data).toMatchObject({ ownerId: OWNER, tier: "PRO", status: "ACTIVE" });
+      expect(db.subscription.upsert).not.toHaveBeenCalled();
+    });
+
+    it("double-credit guard: an already recorded payment id does not extend again (200, logged)", async () => {
+      byOwner(orderRow({ tier: "PRO", currentPeriodEnd: new Date((PAID_AT + 30 * DAY) * 1000) }));
+      db.payment.findUnique.mockResolvedValue({ status: "captured" });
+      const res = await POST(signed("order.paid", "evt_resent_with_new_id"));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ data: { result: "ignored", reason: "payment_already_credited" } });
+      expect(db.subscription.updateMany).not.toHaveBeenCalled();
+      expect(db.subscription.create).not.toHaveBeenCalled();
+      expect(db.payment.upsert).not.toHaveBeenCalled();
+      expect(db.$transaction).toHaveBeenCalledOnce(); // the check runs inside the transaction
+      expect(logs.join("\n")).toContain("payment_already_credited");
+    });
+
+    it("a payment previously recorded as failed is still credited when it is paid", async () => {
+      byOwner(orderRow());
+      db.payment.findUnique.mockResolvedValue({ status: "failed" });
+      await POST(signed("order.paid"));
+      expect(db.subscription.updateMany).toHaveBeenCalledOnce();
+    });
+
+    it("wrong amount: records the payment, no state write", async () => {
+      byOwner(orderRow());
+      const ev = JSON.parse(raw("order.paid"));
+      ev.payload.order.entity.amount_paid = 100;
+      ev.payload.payment.entity.amount = 100;
+      const body = JSON.stringify(ev);
+      const res = await POST(req(body, { "x-razorpay-signature": sign(body), "x-razorpay-event-id": "evt_cheap" }));
+      expect(await res.json()).toMatchObject({ data: { result: "applied", changed: false, tier: "FREE" } });
+      expect(db.subscription.updateMany).not.toHaveBeenCalled();
+      expect(db.payment.upsert.mock.calls[0][0].create).toMatchObject({ id: ORDER_PAY, amountPaise: 100 });
+    });
+
+    it("price comes from the Plan row when present", async () => {
+      byOwner(orderRow());
+      db.plan.findUnique.mockResolvedValue({ tier: "PRO", name: "Pro", pricePaise: 149_900, currency: "INR", monthlyTokenQuota: 1, razorpayPlanId: null });
+      await POST(signed("order.paid"));
+      expect(db.subscription.updateMany).not.toHaveBeenCalled();
+      expect(db.payment.upsert).toHaveBeenCalledOnce();
+    });
+
+    it("a concurrent change to the row fails the transaction (5xx) so Razorpay retries", async () => {
+      byOwner(orderRow());
+      db.subscription.updateMany.mockResolvedValue({ count: 0 });
+      const res = await POST(signed("order.paid"));
+      expect(res.status).toBe(500);
+      expect(db.payment.upsert).not.toHaveBeenCalled();
+    });
+
+    it("never logs customer contact details", async () => {
+      byOwner(orderRow());
+      await POST(signed("order.paid"));
+      const all = logs.join("\n");
+      expect(all).toContain("order.paid");
+      expect(all).not.toContain(SECRET);
+      expect(all).not.toContain("recruiter@example.com");
+      expect(all).not.toContain("+919000090000");
+      expect(all).not.toContain("recruiter@okaxis");
+    });
   });
 });

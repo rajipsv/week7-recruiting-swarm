@@ -1,0 +1,72 @@
+{
+  "entity": "event",
+  "account_id": "acc_test_Recruit01AB",
+  "event": "order.paid",
+  "contains": [
+    "payment",
+    "order"
+  ],
+  "payload": {
+    "payment": {
+      "entity": {
+        "id": "pay_test_Order01ABCDE",
+        "entity": "payment",
+        "amount": 99900,
+        "currency": "INR",
+        "status": "captured",
+        "order_id": "order_test_Pro01ABCDEF",
+        "invoice_id": null,
+        "international": false,
+        "method": "upi",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": true,
+        "description": "Pro · 30 days",
+        "card_id": null,
+        "bank": null,
+        "wallet": null,
+        "vpa": "recruiter@okaxis",
+        "email": "recruiter@example.com",
+        "contact": "+919000090000",
+        "notes": {
+          "ownerId": "user_seed_free_limit",
+          "purpose": "pro_days",
+          "days": "30"
+        },
+        "fee": 2358,
+        "tax": 360,
+        "error_code": null,
+        "error_description": null,
+        "error_source": null,
+        "error_step": null,
+        "error_reason": null,
+        "acquirer_data": {
+          "rrn": "412345678901",
+          "upi_transaction_id": "AXIS0000000000000000000000000001"
+        },
+        "created_at": 1799798880
+      }
+    },
+    "order": {
+      "entity": {
+        "id": "order_test_Pro01ABCDEF",
+        "entity": "order",
+        "amount": 99900,
+        "amount_paid": 99900,
+        "amount_due": 0,
+        "currency": "INR",
+        "receipt": "pro_3f1c2a9b7d4e_1799798800000",
+        "offer_id": null,
+        "status": "paid",
+        "attempts": 1,
+        "notes": {
+          "ownerId": "user_seed_free_limit",
+          "purpose": "pro_days",
+          "days": "30"
+        },
+        "created_at": 1799798800
+      }
+    }
+  },
+  "created_at": 1799798900
+}

@@ -1,6 +1,6 @@
 import { fail, ok, withErrors } from "@/lib/api";
 import { getRecruiterId } from "@/lib/auth";
-import { isFixtureMode } from "@/lib/env";
+import { billingMode, isFixtureMode } from "@/lib/env";
 import { logError, logEvent } from "@/lib/log";
 import { prisma } from "@/lib/prisma";
 import { describeRazorpayError, getRazorpay } from "@/lib/razorpay";
@@ -15,6 +15,9 @@ const SCOPE = "billing-cancel";
 export const POST = withErrors(async () => {
   const ownerId = await getRecruiterId();
   if (!ownerId) return fail("UNAUTHORIZED", "Unauthorized");
+
+  // Order mode sells fixed blocks of days with no renewal, so there is nothing to stop.
+  if (billingMode() === "order") return fail("CONFLICT", "Nothing to cancel: Pro ends on its own.");
 
   const sub = await getSubscription(ownerId);
   if (sub.tier !== "PRO" || !sub.razorpaySubscriptionId) {

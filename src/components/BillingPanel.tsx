@@ -4,6 +4,7 @@ import useSWR from "swr";
 import { Check, CheckCircle2, Loader2 } from "lucide-react";
 import {
   PLAN_DEFAULTS,
+  PRO_ORDER_DAYS,
   TOKENS_PER_RESUME_ESTIMATE,
   formatPaise,
   type BillingSummaryDto,
@@ -13,27 +14,49 @@ import {
 import { ApiError, fetcher, send } from "./fetcher";
 import { UsageMeter } from "./UsageMeter";
 import { cn } from "@/lib/utils";
-import { formatPeriodDate, formatTokens, planStatus, type Tone } from "./usage";
+import {
+  activationDone,
+  daysLeft,
+  daysLeftLabel,
+  formatPeriodDate,
+  formatTokens,
+  planStatus,
+  type ActivationBaseline,
+  type Tone,
+} from "./usage";
 
 /* ---------- Razorpay checkout.js (minimal typing of the global it installs) ---------- */
 
 const CHECKOUT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
 
-type RazorpaySuccess = {
+type RazorpaySubscriptionSuccess = {
   razorpay_payment_id: string;
   razorpay_subscription_id: string;
   razorpay_signature: string;
 };
+type RazorpayOrderSuccess = {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+};
 type RazorpayFailure = { error?: { description?: string; reason?: string } };
-type RazorpayOptions = {
+type RazorpayCommonOptions<S> = {
   key: string;
-  subscription_id: string;
   name: string;
   description: string;
-  handler: (response: RazorpaySuccess) => void;
+  handler: (response: S) => void;
   modal?: { ondismiss?: () => void; escape?: boolean };
   theme?: { color?: string };
 };
+/** Razorpay Subscriptions checkout (auto-renew). */
+type RazorpaySubscriptionOptions = RazorpayCommonOptions<RazorpaySubscriptionSuccess> & { subscription_id: string };
+/** One-time Razorpay Order checkout. `amount` is in paise and must match the order. */
+type RazorpayOrderOptions = RazorpayCommonOptions<RazorpayOrderSuccess> & {
+  order_id: string;
+  amount: number;
+  currency: "INR";
+};
+type RazorpayOptions = RazorpaySubscriptionOptions | RazorpayOrderOptions;
 interface RazorpayInstance {
   open(): void;
   on(event: "payment.failed", cb: (response: RazorpayFailure) => void): void;
@@ -112,18 +135,20 @@ const POLL_MS = 3_000;
 const POLL_FOR_MS = 30_000;
 
 export function BillingPanel() {
-  const [activating, setActivating] = useState(false);
+  // Set after a verified payment; holds what the page showed before checkout so polling can tell when the
+  // webhook has been applied (tier flipped, or for an order-mode extension, the end date moved later).
+  const [baseline, setBaseline] = useState<ActivationBaseline | null>(null);
   const [timedOut, setTimedOut] = useState(false);
   const { data, error, mutate } = useSWR<BillingSummaryDto>("/api/billing", fetcher, {
-    refreshInterval: (latest) => (activating && !timedOut && latest?.tier !== "PRO" ? POLL_MS : 0),
+    refreshInterval: (latest) => (baseline && !timedOut && !activationDone(latest, baseline) ? POLL_MS : 0),
   });
 
   // Stop polling after 30 s; the webhook usually lands well before that.
   useEffect(() => {
-    if (!activating) return;
+    if (!baseline) return;
     const t = window.setTimeout(() => setTimedOut(true), POLL_FOR_MS);
     return () => window.clearTimeout(t);
-  }, [activating]);
+  }, [baseline]);
 
   if (error && !data) {
     return (
@@ -138,11 +163,11 @@ export function BillingPanel() {
     <BillingInner
       data={data}
       revalidate={() => mutate()}
-      activating={activating}
+      baseline={baseline}
       timedOut={timedOut}
-      onPaid={() => {
+      onPaid={(base) => {
         setTimedOut(false);
-        setActivating(true);
+        setBaseline(base);
         void mutate();
       }}
     />
@@ -152,15 +177,15 @@ export function BillingPanel() {
 function BillingInner({
   data,
   revalidate,
-  activating,
+  baseline,
   timedOut,
   onPaid,
 }: {
   data: BillingSummaryDto;
   revalidate: () => Promise<unknown>;
-  activating: boolean;
+  baseline: ActivationBaseline | null;
   timedOut: boolean;
-  onPaid: () => void;
+  onPaid: (base: ActivationBaseline) => void;
 }) {
   const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<Notice>(null);
@@ -168,39 +193,55 @@ function BillingInner({
   const paidRef = useRef(false);
 
   const isPro = data.tier === "PRO";
+  const orderMode = data.billingMode === "order";
   const status = planStatus(data.tier, data.status, data.cancelAtPeriodEnd);
   const periodEnd = formatPeriodDate(data.periodEnd);
-  const canUpgrade = !isPro && data.razorpayConfigured;
+  const proPricePaise = isPro ? data.pricePaise : PLAN_DEFAULTS.PRO.pricePaise;
+  const proPrice = money(proPricePaise);
+
+  const activating = baseline !== null;
+  const done = baseline !== null && activationDone(data, baseline);
+  const waiting = activating && !done && !timedOut;
+  // In order mode Pro users can buy again (it extends); otherwise only Free users can buy.
+  const canBuy = data.razorpayConfigured && (orderMode || !isPro);
 
   // Activation banner state is derived, not stored, so it flips as soon as the webhook lands.
-  const activation: Notice = !activating
+  const extending = baseline?.wasPro === true;
+  const activation: Notice = !baseline
     ? null
-    : isPro
-      ? { tone: "ok", text: "Pro is active. Your new token quota applies right away." }
+    : done
+      ? orderMode
+        ? {
+            tone: "ok",
+            text: extending
+              ? `Payment received. Pro now runs until ${periodEnd}.`
+              : `Pro is active until ${periodEnd}. Your new token quota applies right away.`,
+          }
+        : { tone: "ok", text: "Pro is active. Your new token quota applies right away." }
       : timedOut
         ? {
             tone: "info",
-            text: "Payment received, but Pro is not active yet. Razorpay can take a minute to confirm; refresh this page shortly. You will not be charged twice.",
+            text: extending
+              ? "Payment received, but the extra days are not showing yet. Razorpay can take a minute to confirm; refresh this page shortly. You will not be charged twice."
+              : "Payment received, but Pro is not active yet. Razorpay can take a minute to confirm; refresh this page shortly. You will not be charged twice.",
           }
-        : { tone: "info", text: "Payment received — activating Pro…" };
+        : {
+            tone: "info",
+            text: extending ? `Payment received — adding ${PRO_ORDER_DAYS} days…` : "Payment received — activating Pro…",
+          };
 
-  async function upgrade() {
+  async function buy() {
     setBusy("subscribe");
     setNotice(null);
     paidRef.current = false;
+    const base: ActivationBaseline = { wasPro: isPro, periodEnd: data.periodEnd };
     try {
       const sub = await send<SubscribeResponseDto>("/api/billing/subscribe", "POST");
       const Razorpay = await loadCheckout();
-      const rzp = new Razorpay({
+      const common = {
         key: sub.keyId,
-        subscription_id: sub.subscriptionId,
         name: "Recruiting Swarm",
-        description: "Pro plan",
         theme: { color: "#2563eb" },
-        handler: (res) => {
-          paidRef.current = true;
-          void verify(res);
-        },
         modal: {
           ondismiss: () => {
             if (paidRef.current) return;
@@ -208,7 +249,43 @@ function BillingInner({
             setNotice({ tone: "info", text: "Checkout closed. You have not been charged." });
           },
         },
-      });
+      };
+      const rzp =
+        sub.mode === "order"
+          ? new Razorpay({
+              ...common,
+              order_id: sub.orderId,
+              amount: sub.amountPaise,
+              currency: sub.currency,
+              description: `Pro · ${PRO_ORDER_DAYS} days`,
+              handler: (res: RazorpayOrderSuccess) => {
+                paidRef.current = true;
+                void verify(
+                  {
+                    razorpay_order_id: res.razorpay_order_id,
+                    razorpay_payment_id: res.razorpay_payment_id,
+                    razorpay_signature: res.razorpay_signature,
+                  },
+                  base,
+                );
+              },
+            })
+          : new Razorpay({
+              ...common,
+              subscription_id: sub.subscriptionId,
+              description: "Pro plan",
+              handler: (res: RazorpaySubscriptionSuccess) => {
+                paidRef.current = true;
+                void verify(
+                  {
+                    razorpay_payment_id: res.razorpay_payment_id,
+                    razorpay_subscription_id: res.razorpay_subscription_id,
+                    razorpay_signature: res.razorpay_signature,
+                  },
+                  base,
+                );
+              },
+            });
       rzp.on("payment.failed", (res) => {
         // Razorpay keeps its modal open so the user can retry with another method.
         const why = res.error?.description || res.error?.reason;
@@ -227,20 +304,18 @@ function BillingInner({
     }
   }
 
-  async function verify(res: RazorpaySuccess) {
+  async function verify(body: RazorpayOrderSuccess | RazorpaySubscriptionSuccess, base: ActivationBaseline) {
     setBusy("verify");
     setNotice(null);
     try {
-      await send<{ verified: true }>("/api/billing/verify", "POST", {
-        razorpay_payment_id: res.razorpay_payment_id,
-        razorpay_subscription_id: res.razorpay_subscription_id,
-        razorpay_signature: res.razorpay_signature,
-      });
-      onPaid();
+      await send<{ verified: true }>("/api/billing/verify", "POST", body);
+      onPaid(base);
     } catch (e) {
       setNotice({
         tone: "error",
-        text: `${errText(e, "We could not verify the payment")}. If you were charged, Pro activates automatically once Razorpay confirms it.`,
+        text: `${errText(e, "We could not verify the payment")}. If you were charged, Pro ${
+          base.wasPro ? "is extended" : "activates"
+        } automatically once Razorpay confirms it.`,
       });
       void revalidate();
     } finally {
@@ -263,7 +338,24 @@ function BillingInner({
     }
   }
 
+  /** Label for the buy button: progress text while busy, `idle` otherwise. */
+  function buyLabel(idle: string): string {
+    if (busy === "subscribe") return "Opening checkout…";
+    if (busy === "checkout") return "Checkout open…";
+    if (busy === "verify") return "Verifying payment…";
+    return idle;
+  }
+  const buyDisabled = !canBuy || busy !== null || waiting;
+  const buySpinner = busy === "subscribe" || busy === "verify";
+  const notConfigured = (
+    <p id="upgrade-why" className="mt-2 text-xs text-slate-600">
+      Payments are not set up on this deployment (Razorpay keys are missing), so upgrading is unavailable.
+    </p>
+  );
+  const describedBy = (...ids: (string | false)[]) => ids.filter(Boolean).join(" ") || undefined;
+
   const shown = activation ?? notice;
+  const left = daysLeft(data.periodEnd);
 
   return (
     <div className="max-w-3xl space-y-5">
@@ -272,15 +364,12 @@ function BillingInner({
           <p
             className={cn(
               "flex items-start gap-2 rounded-md border p-3 text-sm",
-              shown.tone === "ok" &&
-                "border-emerald-200 bg-emerald-50 text-emerald-800",
-              shown.tone === "info" &&
-                "border-blue-200 bg-blue-50 text-blue-900",
-              shown.tone === "error" &&
-                "border-red-200 bg-red-50 text-red-800",
+              shown.tone === "ok" && "border-emerald-200 bg-emerald-50 text-emerald-800",
+              shown.tone === "info" && "border-blue-200 bg-blue-50 text-blue-900",
+              shown.tone === "error" && "border-red-200 bg-red-50 text-red-800",
             )}
           >
-            {activating && !isPro && !timedOut && <Loader2 size={16} aria-hidden className="mt-0.5 shrink-0 animate-spin" />}
+            {waiting && <Loader2 size={16} aria-hidden className="mt-0.5 shrink-0 animate-spin" />}
             {shown.tone === "ok" && <CheckCircle2 size={16} aria-hidden className="mt-0.5 shrink-0" />}
             <span>{shown.text}</span>
           </p>
@@ -297,7 +386,7 @@ function BillingInner({
             <p className="mt-1 text-2xl font-semibold text-slate-900">
               {data.planName}{" "}
               <span className="text-base font-normal text-slate-600">
-                {`${money(data.pricePaise)} / month`}
+                {orderMode && isPro ? `${money(data.pricePaise)} / ${PRO_ORDER_DAYS} days` : `${money(data.pricePaise)} / month`}
               </span>
             </p>
           </div>
@@ -306,12 +395,17 @@ function BillingInner({
           </span>
         </div>
 
-        <p className={cn("mt-2", muted)}>
-          {isPro && !data.cancelAtPeriodEnd && <>Renews on {periodEnd}. Usage resets then.</>}
-          {isPro && data.cancelAtPeriodEnd && <>Usage resets on {periodEnd}.</>}
+        <p className={cn("mt-2", muted)} data-testid="plan-period">
+          {orderMode && isPro && (
+            <>
+              Pro until {periodEnd} ({daysLeftLabel(left)}). Usage resets then.
+            </>
+          )}
+          {!orderMode && isPro && !data.cancelAtPeriodEnd && <>Renews on {periodEnd}. Usage resets then.</>}
+          {!orderMode && isPro && data.cancelAtPeriodEnd && <>Usage resets on {periodEnd}.</>}
           {!isPro && <>Usage resets on {periodEnd}.</>}
         </p>
-        {isPro && data.cancelAtPeriodEnd && (
+        {!orderMode && isPro && data.cancelAtPeriodEnd && (
           <p className="mt-2 rounded-md bg-amber-50 p-2 text-sm text-amber-900">
             Cancels at period end. You keep Pro until {periodEnd}, then move to Free (
             {formatTokens(PLAN_DEFAULTS.FREE.monthlyTokenQuota)} tokens a month).
@@ -328,7 +422,29 @@ function BillingInner({
           <UsageMeter used={data.tokensUsed} quota={data.tokenQuota} resetsAt={data.periodEnd} />
         </div>
 
-        {isPro && !data.cancelAtPeriodEnd && (
+        {orderMode && isPro && (
+          <div className="mt-4 border-t border-slate-200 pt-4">
+            <p id="extend-note" className={muted}>
+              Pro does not renew automatically. On {periodEnd} you move back to Free (
+              {formatTokens(PLAN_DEFAULTS.FREE.monthlyTokenQuota)} tokens a month). Buying more days adds them to that
+              end date.
+            </p>
+            <button
+              type="button"
+              className={cn(primaryBtn, "mt-3 w-full sm:w-auto")}
+              onClick={buy}
+              disabled={buyDisabled}
+              aria-describedby={describedBy("extend-note", !data.razorpayConfigured && "upgrade-why")}
+              data-testid="extend-button"
+            >
+              {buySpinner && <Loader2 size={16} aria-hidden className="animate-spin" />}
+              {buyLabel(`Add ${PRO_ORDER_DAYS} days · ${proPrice}`)}
+            </button>
+            {!data.razorpayConfigured && notConfigured}
+          </div>
+        )}
+
+        {!orderMode && isPro && !data.cancelAtPeriodEnd && (
           <div className="mt-4 border-t border-slate-200 pt-4">
             <button type="button" className={secondaryBtn} onClick={() => dialogRef.current?.showModal()} disabled={busy !== null}>
               Cancel subscription
@@ -343,32 +459,31 @@ function BillingInner({
           Plans
         </h2>
         <div className="grid gap-4 sm:grid-cols-2">
-          <PlanCard tier="FREE" current={!isPro} />
-          <PlanCard tier="PRO" current={isPro}>
+          <PlanCard tier="FREE" current={!isPro} orderMode={orderMode} />
+          <PlanCard tier="PRO" current={isPro} orderMode={orderMode}>
             {!isPro && (
               <div className="mt-4">
                 <button
                   type="button"
                   className={cn(primaryBtn, "w-full")}
-                  onClick={upgrade}
-                  disabled={!canUpgrade || busy !== null || (activating && !timedOut)}
-                  aria-describedby={!data.razorpayConfigured ? "upgrade-why" : undefined}
+                  onClick={buy}
+                  disabled={buyDisabled}
+                  aria-describedby={describedBy(orderMode && "upgrade-note", !data.razorpayConfigured && "upgrade-why")}
                   data-testid="upgrade-button"
                 >
-                  {busy === "subscribe" || busy === "verify" ? <Loader2 size={16} aria-hidden className="animate-spin" /> : null}
-                  {busy === "subscribe"
-                    ? "Opening checkout…"
-                    : busy === "checkout"
-                      ? "Checkout open…"
-                      : busy === "verify"
-                        ? "Verifying payment…"
-                        : `Upgrade to Pro · ${money(PLAN_DEFAULTS.PRO.pricePaise)}/mo`}
+                  {buySpinner && <Loader2 size={16} aria-hidden className="animate-spin" />}
+                  {buyLabel(
+                    orderMode
+                      ? `Get Pro · ${proPrice} for ${PRO_ORDER_DAYS} days`
+                      : `Upgrade to Pro · ${money(PLAN_DEFAULTS.PRO.pricePaise)}/mo`,
+                  )}
                 </button>
-                {!data.razorpayConfigured && (
-                  <p id="upgrade-why" className="mt-2 text-xs text-slate-600">
-                    Payments are not set up on this deployment (Razorpay keys are missing), so upgrading is unavailable.
+                {orderMode && (
+                  <p id="upgrade-note" className="mt-2 text-xs text-slate-600">
+                    One payment. Pro does not renew automatically; after {PRO_ORDER_DAYS} days you move back to Free.
                   </p>
                 )}
+                {!data.razorpayConfigured && notConfigured}
               </div>
             )}
           </PlanCard>
@@ -406,39 +521,52 @@ function BillingInner({
         )}
       </section>
 
-      <dialog
-        ref={dialogRef}
-        aria-labelledby="cancel-h"
-        aria-describedby="cancel-desc"
-        onCancel={(e) => {
-          if (busy === "cancel") e.preventDefault();
-        }}
-        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
-      >
-        <h2 id="cancel-h" className="text-base font-semibold">
-          Cancel Pro?
-        </h2>
-        <p id="cancel-desc" className={cn("mt-2", muted)}>
-          You keep Pro until {periodEnd}. After that you move to Free with{" "}
-          {formatTokens(PLAN_DEFAULTS.FREE.monthlyTokenQuota)} tokens a month. You will not be charged again.
-        </p>
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <button type="button" autoFocus className={secondaryBtn} onClick={() => dialogRef.current?.close()} disabled={busy === "cancel"}>
-            Keep Pro
-          </button>
-          <button type="button" className={dangerBtn} onClick={confirmCancel} disabled={busy === "cancel"} data-testid="confirm-cancel">
-            {busy === "cancel" && <Loader2 size={16} aria-hidden className="animate-spin" />}
-            {busy === "cancel" ? "Cancelling…" : "Cancel subscription"}
-          </button>
-        </div>
-      </dialog>
+      {!orderMode && (
+        <dialog
+          ref={dialogRef}
+          aria-labelledby="cancel-h"
+          aria-describedby="cancel-desc"
+          onCancel={(e) => {
+            if (busy === "cancel") e.preventDefault();
+          }}
+          className="m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+        >
+          <h2 id="cancel-h" className="text-base font-semibold">
+            Cancel Pro?
+          </h2>
+          <p id="cancel-desc" className={cn("mt-2", muted)}>
+            You keep Pro until {periodEnd}. After that you move to Free with{" "}
+            {formatTokens(PLAN_DEFAULTS.FREE.monthlyTokenQuota)} tokens a month. You will not be charged again.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-end gap-2">
+            <button type="button" autoFocus className={secondaryBtn} onClick={() => dialogRef.current?.close()} disabled={busy === "cancel"}>
+              Keep Pro
+            </button>
+            <button type="button" className={dangerBtn} onClick={confirmCancel} disabled={busy === "cancel"} data-testid="confirm-cancel">
+              {busy === "cancel" && <Loader2 size={16} aria-hidden className="animate-spin" />}
+              {busy === "cancel" ? "Cancelling…" : "Cancel subscription"}
+            </button>
+          </div>
+        </dialog>
+      )}
     </div>
   );
 }
 
-function PlanCard({ tier, current, children }: { tier: Tier; current: boolean; children?: React.ReactNode }) {
+function PlanCard({
+  tier,
+  current,
+  orderMode,
+  children,
+}: {
+  tier: Tier;
+  current: boolean;
+  orderMode: boolean;
+  children?: React.ReactNode;
+}) {
   const p = PLAN_DEFAULTS[tier];
   const resumes = Math.floor(p.monthlyTokenQuota / TOKENS_PER_RESUME_ESTIMATE);
+  const proOrder = tier === "PRO" && orderMode;
   return (
     <div
       className={cn(card, "flex flex-col", current && "border-blue-600 ring-1 ring-blue-600")}
@@ -454,7 +582,7 @@ function PlanCard({ tier, current, children }: { tier: Tier; current: boolean; c
       </div>
       <p className="mt-1 text-xl font-semibold text-slate-900">
         {p.pricePaise === 0 ? "₹0" : money(p.pricePaise)}
-        <span className="text-sm font-normal text-slate-600"> / month</span>
+        <span className="text-sm font-normal text-slate-600">{proOrder ? ` / ${PRO_ORDER_DAYS} days` : " / month"}</span>
       </p>
       <ul className="mt-3 space-y-1.5 text-sm text-slate-700">
         <li className="flex gap-2">
@@ -467,7 +595,11 @@ function PlanCard({ tier, current, children }: { tier: Tier; current: boolean; c
         </li>
         <li className="flex gap-2">
           <Check size={16} aria-hidden className="mt-0.5 shrink-0 text-emerald-600" />
-          {tier === "PRO" ? "Billed monthly via Razorpay, cancel any time" : "No card needed"}
+          {tier === "FREE"
+            ? "No card needed"
+            : proOrder
+              ? `One payment, ${PRO_ORDER_DAYS} days, no auto-renew`
+              : "Billed monthly via Razorpay, cancel any time"}
         </li>
       </ul>
       <div className="mt-auto">{children}</div>

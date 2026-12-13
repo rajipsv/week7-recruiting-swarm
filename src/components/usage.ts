@@ -65,6 +65,40 @@ export function planStatus(tier: Tier, status: string, cancelAtPeriodEnd: boolea
   return { label: "Active", tone: "good" };
 }
 
+const DAY_MS = 86_400_000;
+
+/** Whole days until `iso`, rounded up ("ends in 3 h" counts as 1 day), never negative. */
+export function daysLeft(iso: string, now: Date = new Date()): number {
+  const end = new Date(iso).getTime();
+  if (Number.isNaN(end)) return 0;
+  return Math.max(0, Math.ceil((end - now.getTime()) / DAY_MS));
+}
+
+/** "1 day left", "12 days left". */
+export function daysLeftLabel(days: number): string {
+  return days === 1 ? "1 day left" : `${days} days left`;
+}
+
+/** What the billing page saw just before checkout opened. */
+export type ActivationBaseline = { wasPro: boolean; periodEnd: string };
+
+/**
+ * True once the webhook has been applied after a payment: the tier is PRO and, if the user was already Pro
+ * (an order-mode extension), the period end has moved later. A Free user's baseline end is the calendar
+ * month end, which can be later than "now + 30 days", so for an upgrade the tier flip alone is enough.
+ */
+export function activationDone(
+  latest: { tier: Tier; periodEnd: string } | undefined,
+  base: ActivationBaseline,
+): boolean {
+  if (!latest || latest.tier !== "PRO") return false;
+  if (!base.wasPro) return true;
+  const before = new Date(base.periodEnd).getTime();
+  const after = new Date(latest.periodEnd).getTime();
+  if (Number.isNaN(after)) return false;
+  return Number.isNaN(before) || after > before;
+}
+
 /** Narrows ApiError.details of a QUOTA_EXCEEDED error. */
 export function isQuotaDetails(x: unknown): x is QuotaExceededDetails {
   if (!x || typeof x !== "object") return false;

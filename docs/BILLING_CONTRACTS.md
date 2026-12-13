@@ -130,3 +130,44 @@ Files: `prisma/seed.ts`, `README.md` (Billing section + env table rows), `docs/B
   around now, 1,200,000 used, two `Payment` rows of 99,900 paise `captured`). `UsageEvent` rows whose
   `billedTokens` sum equals each `UsagePeriod.tokensUsed`. Use deterministic ids so re-runs upsert. Prints a summary.
 - Write `UsagePeriod.periodStart` with the same rules as `calendarMonth()` / the PRO period.
+
+## E. One-time payment ("order") mode
+
+Added because many Razorpay accounts (including test-only accounts) do not have the Subscriptions product, so
+plans and `subscription.*` webhooks are unavailable. The app now runs in one of two modes:
+
+- `billingMode() = process.env.RAZORPAY_PRO_PLAN_ID?.trim() ? "subscription" : "order"` (export from `src/lib/env.ts`).
+- `isRazorpayConfigured()` = not fixture mode and `RAZORPAY_KEY_ID` + `RAZORPAY_KEY_SECRET` set. The plan id is
+  no longer required.
+- Subscription mode is unchanged (sections B and C).
+
+Order mode:
+- `POST /api/billing/subscribe` creates `orders.create({ amount: PRO price paise (getPlan("PRO").pricePaise), currency: "INR",
+  receipt: "pro_<short owner hash>_<ts>" (≤ 40 chars), notes: { ownerId, purpose: "pro_days", days: String(PRO_ORDER_DAYS) } })`
+  and returns `{ mode: "order", orderId, amountPaise, currency: "INR", keyId }`. Allowed while already Pro (it
+  extends). Fixture mode returns `order_fixture_<hash>`. The `Subscription` row is not changed here.
+- Checkout opens with `{ key, order_id, amount, currency, name, description, handler }`. The handler returns
+  `razorpay_order_id`, `razorpay_payment_id`, `razorpay_signature`.
+- `POST /api/billing/verify` accepts either shape. Order signature = HMAC-SHA256 hex of `${orderId}|${paymentId}` with
+  the key secret (`verifyOrderSignature` in `src/lib/razorpay.ts`). Still display-only: it never changes the tier.
+- Webhook event **`order.paid`** (payload has `order.entity` with `id`, `amount_paid`, `currency`, `notes`, and
+  `payment.entity`): when `order.entity.notes.purpose === "pro_days"` and `amount_paid >= PRO price`, set tier PRO,
+  status ACTIVE, `cancelAtPeriodEnd: false`, and
+  `base = (prev is effectively PRO and prev.currentPeriodEnd > eventAt) ? prev.currentPeriodEnd : eventAt`;
+  `currentPeriodStart = (that same condition) ? prev.currentPeriodStart : eventAt`; `currentPeriodEnd = base + days`.
+  Always return the payment record (`amountPaise = payment.entity.amount`). A wrong amount or purpose records the
+  payment but does not change state. `ownerIdFromPayload` must also read `order.entity.notes.ownerId`.
+- **Double-credit guard:** the webhook route must not extend twice for the same payment: if a `Payment` row with
+  that payment id already exists, skip the state change (still 200).
+- `payment.captured` is ignored in order mode (`order.paid` is the single source). `payment.failed` is recorded as before.
+- **Expiry without a webhook:** nothing fires when the 30 days end, so `effectiveTier` must also return FREE when
+  `currentPeriodEnd` is set and `<= now`. Signature becomes `effectiveTier(sub: { tier; status; currentPeriodEnd?: Date | null } | null, now = new Date())`.
+  This also covers subscription mode if a renewal webhook is late. Existing callers keep working.
+- `POST /api/billing/cancel` in order mode → `CONFLICT` ("Nothing to cancel: Pro ends on its own"). The UI does not
+  show Cancel in order mode.
+- `GET /api/billing` adds `billingMode`.
+- UI in order mode: Free → button "Get Pro · ₹999 for 30 days". Pro → "Pro until <date>" plus "Add 30 days · ₹999".
+  After payment, poll as before until `tier === "PRO"` **and** `periodEnd` moved later than it was before payment.
+- Razorpay webhook events to tick in order mode: `order.paid`, `payment.failed`.
+- `NEXT_PUBLIC_RAZORPAY_KEY_ID` is not used anywhere: remove it from `.env.example` and the docs (the key id reaches
+  the browser through the subscribe response).

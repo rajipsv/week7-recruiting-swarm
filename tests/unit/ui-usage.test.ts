@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  activationDone,
   chipLabel,
+  daysLeft,
+  daysLeftLabel,
   formatPeriodDate,
   formatTokens,
   isQuotaDetails,
@@ -71,5 +74,28 @@ describe("usage helpers", () => {
     expect(isQuotaFailure("Monthly token limit reached")).toBe(true);
     expect(isQuotaFailure("Parse failed")).toBe(false);
     expect(isQuotaFailure(null)).toBe(false);
+  });
+
+  it("counts whole days left, rounding up", () => {
+    const now = new Date("2027-01-01T00:00:00.000Z");
+    expect(daysLeft("2027-01-31T00:00:00.000Z", now)).toBe(30);
+    expect(daysLeft("2027-01-01T03:00:00.000Z", now)).toBe(1);
+    expect(daysLeft("2026-12-31T00:00:00.000Z", now)).toBe(0);
+    expect(daysLeft("not a date", now)).toBe(0);
+    expect(daysLeftLabel(1)).toBe("1 day left");
+    expect(daysLeftLabel(12)).toBe("12 days left");
+  });
+
+  it("detects activation after an upgrade and after an extension", () => {
+    const end = "2027-01-31T00:00:00.000Z";
+    const later = "2027-03-02T00:00:00.000Z";
+    const earlier = "2027-01-15T00:00:00.000Z";
+    // Upgrade from Free: the tier flip is enough, even if the new end is before the old calendar month end.
+    expect(activationDone({ tier: "FREE", periodEnd: end }, { wasPro: false, periodEnd: end })).toBe(false);
+    expect(activationDone({ tier: "PRO", periodEnd: earlier }, { wasPro: false, periodEnd: end })).toBe(true);
+    // Extension while Pro: wait until the end date moves later.
+    expect(activationDone({ tier: "PRO", periodEnd: end }, { wasPro: true, periodEnd: end })).toBe(false);
+    expect(activationDone({ tier: "PRO", periodEnd: later }, { wasPro: true, periodEnd: end })).toBe(true);
+    expect(activationDone(undefined, { wasPro: true, periodEnd: end })).toBe(false);
   });
 });

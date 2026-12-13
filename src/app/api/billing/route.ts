@@ -1,6 +1,6 @@
 import { fail, ok, withErrors } from "@/lib/api";
 import { getRecruiterId } from "@/lib/auth";
-import { isRazorpayConfigured } from "@/lib/env";
+import { billingMode, isRazorpayConfigured } from "@/lib/env";
 import type { BillingSummaryDto } from "@/lib/plans";
 import { prisma } from "@/lib/prisma";
 import { getUsage } from "@/lib/quota";
@@ -34,6 +34,7 @@ export const GET = withErrors(async () => {
     periodEnd: sub.periodEnd.toISOString(),
     cancelAtPeriodEnd: sub.cancelAtPeriodEnd,
     razorpayConfigured: isRazorpayConfigured(),
+    billingMode: billingMode(),
     payments: payments.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
   };
   return ok(dto);

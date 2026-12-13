@@ -8,11 +8,13 @@ import { verifyWebhookSignature } from "@/lib/razorpay";
 import {
   applyRazorpayEvent,
   DEFAULT_SUBSCRIPTION_STATE,
+  orderIdFromPayload,
   ownerIdFromPayload,
   subscriptionIdFromPayload,
   type RazorpayWebhookEvent,
   type SubscriptionState,
 } from "@/lib/razorpay-events";
+import { getPlan } from "@/lib/subscription";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +30,13 @@ const isUniqueViolation = (err: unknown) =>
   !!err && typeof err === "object" && (err as { code?: unknown }).code === "P2002";
 
 class Duplicate extends Error {}
+
+/** A concurrent write moved the row under an order.paid credit: roll back (dedupe row too) so Razorpay retries. */
+class ConcurrentCredit extends Error {
+  constructor() {
+    super("Subscription changed concurrently while crediting an order; retry");
+  }
+}
 
 /**
  * Public. Razorpay retries anything that is not 2xx, so every verified event gets a 200 (applied, ignored or
@@ -60,8 +69,12 @@ export const POST = withErrors(async (req: Request) => {
   const subscriptionId = subscriptionIdFromPayload(event.payload);
   const noteOwnerId = ownerIdFromPayload(event.payload);
   const paymentEntityId = event.payload?.payment?.entity?.id ?? null;
+  const orderId = orderIdFromPayload(event.payload);
+  const isOrderPaid = event.event === "order.paid";
   const eventAt = typeof event.created_at === "number" ? new Date(event.created_at * 1000) : null;
-  const ids = { eventId, event: event.event, subscriptionId, paymentId: paymentEntityId };
+  const ids = { eventId, event: event.event, subscriptionId, orderId, paymentId: paymentEntityId };
+  // The Pro price an order must cover; read before the transaction (Plan row, else PLAN_DEFAULTS).
+  const proPricePaise = isOrderPaid ? (await getPlan("PRO")).pricePaise : undefined;
 
   let outcome: Outcome;
   try {
@@ -75,6 +88,7 @@ export const POST = withErrors(async (req: Request) => {
             payload: {
               created_at: event.created_at ?? null,
               subscriptionId,
+              orderId,
               paymentId: paymentEntityId,
               ownerId: noteOwnerId,
             } satisfies Prisma.InputJsonObject,
@@ -108,10 +122,37 @@ export const POST = withErrors(async (req: Request) => {
             lastEventAt: row.lastEventAt,
           }
         : DEFAULT_SUBSCRIPTION_STATE;
-      const { next, changed, payment } = applyRazorpayEvent(prev, event);
-      const linkedSubId = subscriptionId ?? row?.razorpaySubscriptionId ?? null;
+      const { next, changed, payment } = applyRazorpayEvent(prev, event, { proPricePaise });
+      // An order payment is not part of any subscription, even if the row still holds an old subscription id.
+      const linkedSubId = isOrderPaid ? null : (subscriptionId ?? row?.razorpaySubscriptionId ?? null);
 
-      if (changed) {
+      // Double-credit guard: the same payment can arrive under several event ids (e.g. a webhook re-sent
+      // from the dashboard). If it is already recorded (and not as failed), it was already credited.
+      if (isOrderPaid && payment) {
+        const existing = await tx.payment.findUnique({ where: { id: payment.id }, select: { status: true } });
+        if (existing && existing.status !== "failed") {
+          return { result: "ignored", reason: "payment_already_credited" };
+        }
+      }
+
+      if (changed && isOrderPaid) {
+        // order.paid extends from the row as read; if anything moved it since, retry instead of losing days.
+        const data = { ...next };
+        if (row) {
+          const res = await tx.subscription.updateMany({
+            where: { ownerId, currentPeriodEnd: row.currentPeriodEnd, lastEventAt: row.lastEventAt },
+            data,
+          });
+          if (res.count !== 1) throw new ConcurrentCredit();
+        } else {
+          try {
+            await tx.subscription.create({ data: { ownerId, ...data } });
+          } catch (err) {
+            if (isUniqueViolation(err)) throw new ConcurrentCredit();
+            throw err;
+          }
+        }
+      } else if (changed) {
         const customerId = event.payload?.subscription?.entity?.customer_id ?? undefined;
         const data = {
           ...next,

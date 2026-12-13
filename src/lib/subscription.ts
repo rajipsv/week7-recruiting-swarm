@@ -1,6 +1,7 @@
 import type { PlanTier, SubscriptionStatus } from "@prisma/client";
 import { PLAN_DEFAULTS, type PlanDefinition, type Tier } from "@/lib/plans";
 import { prisma } from "@/lib/prisma";
+import { PRO_STATUSES } from "@/lib/razorpay-events";
 
 /** The subscription as the rest of the app sees it: effective tier, its plan, and the current usage period. */
 export type EffectiveSubscription = {
@@ -16,8 +17,6 @@ export type EffectiveSubscription = {
   razorpaySubscriptionId: string | null;
 };
 
-/** Statuses that keep a PRO subscription's benefits (PENDING = Razorpay is still retrying a renewal). */
-const PRO_STATUSES: ReadonlySet<SubscriptionStatus> = new Set<SubscriptionStatus>(["ACTIVE", "AUTHENTICATED", "PENDING"]);
 
 /** UTC calendar month containing `now`: [first day 00:00Z, first day of next month 00:00Z). */
 export function calendarMonth(now: Date): { start: Date; end: Date } {
@@ -26,10 +25,19 @@ export function calendarMonth(now: Date): { start: Date; end: Date } {
   return { start: new Date(Date.UTC(y, m, 1)), end: new Date(Date.UTC(y, m + 1, 1)) };
 }
 
-/** PRO only when the row says PRO and the status still grants it; everything else (incl. no row) is FREE. */
-export function effectiveTier(sub: { tier: PlanTier; status: SubscriptionStatus } | null): Tier {
+/**
+ * PRO only when the row says PRO, the status still grants it, and the paid period has not ended
+ * (`currentPeriodEnd` unset, or later than `now`). Order-mode Pro expires with no webhook, and a late
+ * subscription renewal webhook also falls back to FREE until it arrives. Everything else (incl. no row) is FREE.
+ */
+export function effectiveTier(
+  sub: { tier: PlanTier; status: SubscriptionStatus; currentPeriodEnd?: Date | null } | null,
+  now: Date = new Date(),
+): Tier {
   if (!sub) return "FREE";
-  return sub.tier === "PRO" && PRO_STATUSES.has(sub.status) ? "PRO" : "FREE";
+  if (sub.tier !== "PRO" || !PRO_STATUSES.has(sub.status)) return "FREE";
+  if (sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() <= now.getTime()) return "FREE";
+  return "PRO";
 }
 
 /** The Plan row for `tier`, falling back to PLAN_DEFAULTS when the table has no row yet. */
@@ -67,7 +75,7 @@ function periodFor(
 /** Never throws for a missing Subscription row: that is treated as FREE / ACTIVE (nothing is inserted). */
 export async function getSubscription(ownerId: string, now = new Date()): Promise<EffectiveSubscription> {
   const row = await prisma.subscription.findUnique({ where: { ownerId } });
-  const tier = effectiveTier(row);
+  const tier = effectiveTier(row, now);
   const plan = await getPlan(tier);
   const period = periodFor(tier, row, now);
   return {

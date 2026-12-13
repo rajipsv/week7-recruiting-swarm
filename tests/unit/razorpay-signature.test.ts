@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getRazorpay, verifyCheckoutSignature, verifyWebhookSignature } from "@/lib/razorpay";
+import { billingMode, isRazorpayConfigured } from "@/lib/env";
+import { getRazorpay, verifyCheckoutSignature, verifyOrderSignature, verifyWebhookSignature } from "@/lib/razorpay";
 
 const SECRET = "whsec_test_123";
 const hmac = (secret: string, data: string) => createHmac("sha256", secret).update(data).digest("hex");
@@ -54,6 +55,51 @@ describe("verifyCheckoutSignature", () => {
     expect(verifyCheckoutSignature({ ...i, signature: "abc" }, KEY)).toBe(false);
     expect(verifyCheckoutSignature({ ...i, signature: good }, "")).toBe(false);
     expect(verifyCheckoutSignature({ ...i, paymentId: "", signature: good }, KEY)).toBe(false);
+  });
+});
+
+describe("verifyOrderSignature", () => {
+  const KEY = "key_secret_test";
+  const o = { orderId: "order_test_Pro01ABCDEF", paymentId: "pay_test_Order01ABCDE" };
+  const good = hmac(KEY, `${o.orderId}|${o.paymentId}`);
+
+  it("accepts HMAC of `${orderId}|${paymentId}`", () => {
+    expect(verifyOrderSignature({ ...o, signature: good }, KEY)).toBe(true);
+    expect(verifyOrderSignature({ ...o, signature: good.toUpperCase() }, KEY)).toBe(true);
+  });
+
+  it("rejects tampered ids, swapped order, wrong key and garbage", () => {
+    expect(verifyOrderSignature({ ...o, orderId: "order_other", signature: good }, KEY)).toBe(false);
+    expect(verifyOrderSignature({ ...o, paymentId: "pay_other", signature: good }, KEY)).toBe(false);
+    expect(verifyOrderSignature({ ...o, signature: hmac(KEY, `${o.paymentId}|${o.orderId}`) }, KEY)).toBe(false);
+    expect(verifyOrderSignature({ ...o, signature: good.slice(0, -2) + (good.endsWith("00") ? "11" : "00") }, KEY)).toBe(false);
+    expect(verifyOrderSignature({ ...o, signature: good }, "nope")).toBe(false);
+    expect(verifyOrderSignature({ ...o, signature: good }, "")).toBe(false);
+    expect(verifyOrderSignature({ ...o, signature: "zz" }, KEY)).toBe(false);
+    expect(verifyOrderSignature({ ...o, orderId: "", signature: good }, KEY)).toBe(false);
+  });
+});
+
+describe("billingMode / isRazorpayConfigured", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is order mode without a plan id, subscription mode with one", () => {
+    vi.stubEnv("RAZORPAY_PRO_PLAN_ID", "");
+    expect(billingMode()).toBe("order");
+    vi.stubEnv("RAZORPAY_PRO_PLAN_ID", "  ");
+    expect(billingMode()).toBe("order");
+    vi.stubEnv("RAZORPAY_PRO_PLAN_ID", "plan_x");
+    expect(billingMode()).toBe("subscription");
+  });
+
+  it("is configured with just the key id and secret", () => {
+    vi.stubEnv("FIXTURE_MODE", "0");
+    vi.stubEnv("RAZORPAY_KEY_ID", "rzp_test_x");
+    vi.stubEnv("RAZORPAY_KEY_SECRET", "s");
+    vi.stubEnv("RAZORPAY_PRO_PLAN_ID", "");
+    expect(isRazorpayConfigured()).toBe(true);
+    vi.stubEnv("RAZORPAY_KEY_SECRET", "");
+    expect(isRazorpayConfigured()).toBe(false);
   });
 });
 
