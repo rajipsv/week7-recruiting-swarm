@@ -119,7 +119,7 @@ Already available as session or plugin skills, so not copied:
    - Add a README with an architecture diagram.
    - Deploy to Vercel with Blob and Neon connected and env vars set.
 
-Env vars: `DATABASE_URL`, `DIRECT_URL`, Clerk keys, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `SENDGRID_API_KEY`, `SENDGRID_FROM`, `SENDGRID_WEBHOOK_PUBLIC_KEY`, `BLOB_READ_WRITE_TOKEN`, `APP_URL`, `E2E_BYPASS_CLERK`.
+Env vars: `DATABASE_URL`, Clerk keys, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `SENDGRID_API_KEY`, `SENDGRID_FROM`, `SENDGRID_WEBHOOK_PUBLIC_KEY`, `BLOB_READ_WRITE_TOKEN`, `APP_URL`, `E2E_BYPASS_CLERK`.
 
 ## Verification
 - **Unit tests (Vitest).**
