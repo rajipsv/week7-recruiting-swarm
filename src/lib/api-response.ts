@@ -18,6 +18,7 @@ export const ERROR_STATUS = {
   LINK_EXPIRED: 410,
   INVALID_SIGNATURE: 401,
   NOT_CONFIGURED: 503,
+  QUOTA_EXCEEDED: 402,
   WORKFLOW_START_FAILED: 500,
   INTERNAL: 500,
 } as const satisfies Record<string, number>;

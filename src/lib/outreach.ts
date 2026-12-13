@@ -1,6 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { CLAUDE_MODEL, getAnthropic } from "@/lib/anthropic";
 import { logError } from "@/lib/log";
+import { meteredClaude, recordFixtureUsage, type UsageContext } from "@/lib/metering";
 import type { CandidateProfile, DraftEmail, DraftSource, ScoreBreakdown, Slot } from "@/lib/types";
 
 const TOOL_NAME = "write_outreach";
@@ -71,8 +72,11 @@ export async function draftOutreach(i: {
   profile: CandidateProfile;
   job: { title: string; description: string };
   score: ScoreBreakdown;
+  /** When given, the Claude call (or the fixture stand-in) is recorded against this owner's quota. */
+  usage?: UsageContext;
 }): Promise<DraftEmail & { source: DraftSource }> {
   const client = getAnthropic();
+  if (!client) await recordFixtureUsage(i.usage, "draft");
   if (client) {
     try {
       const tool: Anthropic.Tool = {
@@ -87,7 +91,7 @@ export async function draftOutreach(i: {
           required: ["subject", "body"],
         },
       };
-      const res = await client.messages.create({
+      const res = await meteredClaude(i.usage, client, {
         model: CLAUDE_MODEL,
         max_tokens: 2000,
         system: SYSTEM,

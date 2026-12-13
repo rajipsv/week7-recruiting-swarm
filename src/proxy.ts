@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
-const isProtected = createRouteMatcher(["/dashboard(.*)", "/api/jobs(.*)", "/api/applications(.*)"]);
+const isProtected = createRouteMatcher(["/dashboard(.*)", "/api/jobs(.*)", "/api/applications(.*)", "/api/billing(.*)"]);
+// /api/razorpay/webhook stays public: it is authenticated by its HMAC signature.
 
 export default process.env.E2E_BYPASS_CLERK === "1"
   ? () => NextResponse.next()

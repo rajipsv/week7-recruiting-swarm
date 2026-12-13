@@ -1,0 +1,80 @@
+{
+  "entity": "event",
+  "account_id": "acc_test_Recruit01AB",
+  "event": "subscription.charged",
+  "contains": [
+    "subscription",
+    "payment"
+  ],
+  "payload": {
+    "subscription": {
+      "entity": {
+        "id": "sub_test_Pro01ABCDEFGH",
+        "entity": "subscription",
+        "plan_id": "plan_test_ProMonthly01",
+        "customer_id": "cust_test_Rec01ABCDEFG",
+        "status": "active",
+        "current_start": 1797120300,
+        "current_end": 1799798700,
+        "ended_at": null,
+        "quantity": 1,
+        "notes": {
+          "ownerId": "user_seed_free_limit"
+        },
+        "charge_at": 1799798700,
+        "start_at": 1797120300,
+        "end_at": 1828656300,
+        "auth_attempts": 0,
+        "total_count": 12,
+        "paid_count": 1,
+        "customer_notify": true,
+        "created_at": 1797120000,
+        "expire_by": null,
+        "short_url": "https://rzp.io/i/testPro01",
+        "has_scheduled_changes": false,
+        "change_scheduled_at": null,
+        "source": "api",
+        "payment_method": "card",
+        "offer_id": null,
+        "remaining_count": 11
+      }
+    },
+    "payment": {
+      "entity": {
+        "id": "pay_test_Charge01ABCD",
+        "entity": "payment",
+        "amount": 99900,
+        "currency": "INR",
+        "status": "captured",
+        "order_id": "order_test_Pro01ABCDEF",
+        "invoice_id": "inv_test_Pro01ABCDEFG",
+        "international": false,
+        "method": "card",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": true,
+        "description": "Pro plan",
+        "card_id": "card_test_Visa01ABCDE",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": "recruiter@example.com",
+        "contact": "+919000090000",
+        "customer_id": "cust_test_Rec01ABCDEFG",
+        "token_id": "token_test_Pro01ABCD",
+        "notes": {
+          "ownerId": "user_seed_free_limit"
+        },
+        "fee": 2358,
+        "tax": 360,
+        "error_code": null,
+        "error_description": null,
+        "error_source": null,
+        "error_step": null,
+        "error_reason": null,
+        "created_at": 1797120305
+      }
+    }
+  },
+  "created_at": 1797120310
+}

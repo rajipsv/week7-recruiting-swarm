@@ -158,3 +158,91 @@ model RecruiterSettings {
   interviewMinutes     Int      @default(30)
   updatedAt            DateTime @updatedAt
 }
+
+// ---------------------------------------------------------------------------------------------
+// Billing (W08): Free/Pro tiers via Razorpay, token metering, quota. All money is Int paise.
+// ---------------------------------------------------------------------------------------------
+
+enum PlanTier {
+  FREE
+  PRO
+}
+
+enum SubscriptionStatus {
+  CREATED // Razorpay subscription created, checkout not completed
+  AUTHENTICATED // mandate set up, first charge pending
+  ACTIVE
+  PENDING // renewal charge failed, Razorpay retrying (Pro kept)
+  HALTED // retries exhausted (downgraded)
+  PAUSED
+  CANCELLED
+  COMPLETED
+  EXPIRED
+}
+
+model Plan {
+  tier              PlanTier @id
+  name              String
+  pricePaise        Int // 0 | 99900
+  currency          String   @default("INR")
+  monthlyTokenQuota Int
+  razorpayPlanId    String?  @unique // null for FREE (Razorpay has no zero-amount plans)
+  updatedAt         DateTime @updatedAt
+}
+
+model Subscription {
+  ownerId                String             @id // Clerk user id
+  tier                   PlanTier           @default(FREE)
+  status                 SubscriptionStatus @default(ACTIVE)
+  razorpaySubscriptionId String?            @unique
+  razorpayCustomerId     String?
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean            @default(false)
+  lastEventAt            DateTime? // created_at of the newest webhook applied; older events are ignored
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+}
+
+model UsageEvent {
+  id            String   @id @default(cuid())
+  ownerId       String
+  provider      String // "anthropic" | "voyage"
+  operation     String // "parse" | "draft" | "embed"
+  model         String
+  inputTokens   Int
+  outputTokens  Int
+  billedTokens  Int // counts toward the quota (0 for voyage)
+  applicationId String?
+  createdAt     DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+}
+
+model UsagePeriod {
+  ownerId     String
+  periodStart DateTime
+  tokensUsed  Int      @default(0)
+  updatedAt   DateTime @updatedAt
+
+  @@id([ownerId, periodStart])
+}
+
+model Payment {
+  id                     String   @id // Razorpay payment id
+  ownerId                String
+  razorpaySubscriptionId String?
+  amountPaise            Int
+  currency               String   @default("INR")
+  status                 String // "captured" | "failed" | ...
+  createdAt              DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+}
+
+model WebhookEvent {
+  id          String   @id // x-razorpay-event-id
+  event       String
+  payload     Json
+  processedAt DateTime @default(now())
+}

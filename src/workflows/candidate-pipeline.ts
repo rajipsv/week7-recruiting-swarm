@@ -19,7 +19,9 @@ import { logError, logEvent } from "@/lib/log";
 import { composeFollowupEmail, composeInviteHtml, composeReminderEmail, draftOutreach } from "@/lib/outreach";
 import { createParseTrace } from "@/lib/parse-trace";
 import { prisma } from "@/lib/prisma";
+import { QUOTA_FAILURE_REASON, QuotaExceededError, assertQuota } from "@/lib/quota";
 import { computeScore } from "@/lib/scoring";
+import { TERMINAL_STAGES } from "@/lib/stages";
 import { sendOutreachEmail } from "@/lib/sendgrid";
 import {
   BOOKING_WAIT_MS,
@@ -73,6 +75,26 @@ const failIfNotRetryable = (e: unknown): never => {
   throw e instanceof CalendarNotConnectedError || e instanceof SlotTakenError ? new FatalError(e.message) : e;
 };
 
+/**
+ * Quota gate before a Claude call (called from inside a step). Over the limit: the application lands in FAILED
+ * with QUOTA_FAILURE_REASON and a FatalError stops the run without retries. The Retry button resumes it later.
+ * Other errors (e.g. the DB is down) propagate so the step is retried as usual.
+ */
+async function enforceQuota(applicationId: string, ownerId: string, step: "parse" | "draft"): Promise<void> {
+  try {
+    await assertQuota(ownerId, 1);
+  } catch (err) {
+    if (!(err instanceof QuotaExceededError)) throw err;
+    // Conditional update: only an application still on the happy path is moved to FAILED.
+    await prisma.application.updateMany({
+      where: { id: applicationId, stage: { notIn: [...TERMINAL_STAGES, "FAILED"] } },
+      data: { stage: "FAILED", failureReason: QUOTA_FAILURE_REASON },
+    });
+    logEvent(SCOPE, "quota_exceeded", { applicationId, step, ...err.details });
+    throw new FatalError(QUOTA_FAILURE_REASON);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Steps
 // ---------------------------------------------------------------------------------------------
@@ -87,13 +109,18 @@ async function parseResume(applicationId: string): Promise<void> {
   "use step";
   const app = await loadApp(applicationId);
   if (!shouldRunStep(app.stage, "PARSED")) return;
+  await enforceQuota(applicationId, app.job.recruiterId, "parse");
 
   const trace = createParseTrace();
   let profile: CandidateProfile;
   try {
     const bytes = await loadResume(app.candidate.resumeBlobUrl);
     trace.add({ lane: "pipeline", title: "Loaded the PDF", summary: `${Math.max(1, Math.round(bytes.length / 1024))} KB` });
-    profile = await extractProfile(bytes, { filenameHint: app.candidate.name, trace });
+    profile = await extractProfile(bytes, {
+      filenameHint: app.candidate.name,
+      trace,
+      usage: { ownerId: app.job.recruiterId, operation: "parse", applicationId },
+    });
   } catch (err) {
     // Keep the trace of a failed parse: that is when the recruiter most needs to see what happened.
     trace.add({ lane: "pipeline", title: "Parsing stopped", summary: "No profile saved", status: "error", text: errMessage(err) });
@@ -182,12 +209,14 @@ async function draftOutreachStep(applicationId: string): Promise<void> {
   "use step";
   const app = await loadApp(applicationId);
   if (!shouldRunStep(app.stage, "DRAFTED")) return;
+  await enforceQuota(applicationId, app.job.recruiterId, "draft");
   const profile = profileFromRow(app.candidate);
   const score = ScoreBreakdownSchema.parse(app.skillMatch);
   const draft = await draftOutreach({
     profile,
     job: { title: app.job.title, description: app.job.description },
     score,
+    usage: { ownerId: app.job.recruiterId, operation: "draft", applicationId },
   });
   await prisma.$transaction([
     prisma.outreachEmail.upsert({

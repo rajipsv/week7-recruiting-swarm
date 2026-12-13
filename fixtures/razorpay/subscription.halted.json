@@ -1,0 +1,43 @@
+{
+  "entity": "event",
+  "account_id": "acc_test_Recruit01AB",
+  "event": "subscription.halted",
+  "contains": [
+    "subscription"
+  ],
+  "payload": {
+    "subscription": {
+      "entity": {
+        "id": "sub_test_Pro01ABCDEFGH",
+        "entity": "subscription",
+        "plan_id": "plan_test_ProMonthly01",
+        "customer_id": "cust_test_Rec01ABCDEFG",
+        "status": "halted",
+        "current_start": 1797120300,
+        "current_end": 1799798700,
+        "ended_at": null,
+        "quantity": 1,
+        "notes": {
+          "ownerId": "user_seed_free_limit"
+        },
+        "charge_at": null,
+        "start_at": 1797120300,
+        "end_at": 1828656300,
+        "auth_attempts": 4,
+        "total_count": 12,
+        "paid_count": 1,
+        "customer_notify": true,
+        "created_at": 1797120000,
+        "expire_by": null,
+        "short_url": "https://rzp.io/i/testPro01",
+        "has_scheduled_changes": false,
+        "change_scheduled_at": null,
+        "source": "api",
+        "payment_method": "card",
+        "offer_id": null,
+        "remaining_count": 11
+      }
+    }
+  },
+  "created_at": 1800144300
+}

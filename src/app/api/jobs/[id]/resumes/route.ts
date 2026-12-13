@@ -3,7 +3,9 @@ import { fail, ok, withErrors } from "@/lib/api";
 import { getRecruiterId } from "@/lib/auth";
 import { storeResume } from "@/lib/blob";
 import { logError } from "@/lib/log";
+import { TOKENS_PER_RESUME_ESTIMATE } from "@/lib/plans";
 import { prisma } from "@/lib/prisma";
+import { assertQuota } from "@/lib/quota";
 import { candidatePipeline } from "@/workflows/candidate-pipeline";
 
 export const runtime = "nodejs";
@@ -43,6 +45,9 @@ export const POST = withErrors(async (req: Request, { params }: { params: Promis
     if (!hasPdfMagic(bytes)) return fail("INVALID_FILE", `${f.name}: not a valid PDF`);
     loaded.push({ name: f.name, bytes });
   }
+
+  // Quota pre-flight before storing anything; QuotaExceededError -> 402 QUOTA_EXCEEDED via withErrors.
+  await assertQuota(recruiterId, loaded.length * TOKENS_PER_RESUME_ESTIMATE);
 
   const applications: { id: string; runId: string | null }[] = [];
   for (const file of loaded) {

@@ -1,23 +1,31 @@
 "use client";
 import { useRef, useState } from "react";
+import Link from "next/link";
+import { mutate as mutateGlobal } from "swr";
 import { Loader2, Upload } from "lucide-react";
-import { sendForm } from "./fetcher";
+import type { QuotaExceededDetails } from "@/lib/plans";
+import { ApiError, sendForm } from "./fetcher";
 import { cn } from "@/lib/utils";
+import { formatPeriodDate, formatTokens, isQuotaDetails, tokensLeft } from "./usage";
 
 export function UploadDropzone({ jobId, onUploaded }: { jobId: string; onUploaded: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // undefined: not a quota error; null: QUOTA_EXCEEDED without usable details.
+  const [quota, setQuota] = useState<QuotaExceededDetails | null | undefined>(undefined);
 
   async function upload(files: FileList | File[]) {
     const list = Array.from(files).filter((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
     if (!list.length) {
+      setQuota(undefined);
       setError("Only PDF files are accepted.");
       return;
     }
     setBusy(true);
     setError(null);
+    setQuota(undefined);
     try {
       const form = new FormData();
       for (const f of list) form.append("files", f);
@@ -25,6 +33,10 @@ export function UploadDropzone({ jobId, onUploaded }: { jobId: string; onUploade
       onUploaded();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed");
+      if (e instanceof ApiError && e.code === "QUOTA_EXCEEDED") {
+        setQuota(isQuotaDetails(e.details) ? e.details : null);
+        void mutateGlobal("/api/billing"); // refresh the header usage chip
+      }
     } finally {
       setBusy(false);
       if (inputRef.current) inputRef.current.value = "";
@@ -75,9 +87,35 @@ export function UploadDropzone({ jobId, onUploaded }: { jobId: string; onUploade
         />
       </div>
       {error && (
-        <p role="alert" className="mt-1 text-sm text-red-700">
-          {error}
-        </p>
+        <div role="alert" className="mt-1 text-sm text-red-700" data-testid={quota !== undefined ? "quota-error" : undefined}>
+          <p>{error}</p>
+          {quota && (
+            <p className="mt-0.5 text-slate-700">
+              {formatTokens(quota.tokensUsed)} of {formatTokens(quota.tokenQuota)} tokens used this month
+              {quota.requested > 0 && (
+                <>
+                  ; this upload needs about {formatTokens(quota.requested)} and{" "}
+                  {formatTokens(tokensLeft(quota.tokensUsed, quota.tokenQuota))} are left
+                </>
+              )}
+              .{quota.resetsAt ? ` Resets ${formatPeriodDate(quota.resetsAt)}.` : ""}{" "}
+              <Link
+                href="/dashboard/billing"
+                className="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                {quota.tier === "PRO" ? "View billing" : "Upgrade to Pro"}
+              </Link>
+            </p>
+          )}
+          {quota === null && (
+            <Link
+              href="/dashboard/billing"
+              className="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              Upgrade to Pro
+            </Link>
+          )}
+        </div>
       )}
     </div>
   );

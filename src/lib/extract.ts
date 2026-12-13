@@ -4,6 +4,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { CLAUDE_MODEL, getAnthropic } from "@/lib/anthropic";
 import { logEvent } from "@/lib/log";
+import { meteredClaude, recordFixtureUsage, type UsageContext } from "@/lib/metering";
 import type { ParseTraceRecorder } from "@/lib/parse-trace";
 import { CandidateProfileSchema, type CandidateProfile } from "@/lib/types";
 
@@ -259,12 +260,16 @@ function recordResponse(
 
 export async function extractProfile(
   pdf: Uint8Array,
-  opts?: { filenameHint?: string; trace?: ParseTraceRecorder },
+  opts?: { filenameHint?: string; trace?: ParseTraceRecorder; usage?: UsageContext },
 ): Promise<CandidateProfile> {
   const trace = opts?.trace;
+  const usage = opts?.usage;
   const client = getAnthropic();
   trace?.setSource(client ? "claude" : "fixture", client ? CLAUDE_MODEL : null);
-  if (!client) return fixtureProfile(opts?.filenameHint, trace);
+  if (!client) {
+    await recordFixtureUsage(usage, "parse");
+    return fixtureProfile(opts?.filenameHint, trace);
+  }
 
   const data = Buffer.from(pdf).toString("base64");
   const messages: Anthropic.MessageParam[] = [
@@ -285,7 +290,8 @@ export async function extractProfile(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     const sentAt = Date.now();
-    const request: Promise<Anthropic.Message> = client.messages.create({
+    // Every attempt is metered (each one costs tokens).
+    const request: Promise<Anthropic.Message> = meteredClaude(usage, client, {
       model: CLAUDE_MODEL,
       max_tokens: 8000,
       // This model always thinks, but the text comes back empty by default; ask for the readable summary.

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Copy, ExternalLink, Video, X } from "lucide-react";
 import type { ApplicationDTO } from "@/lib/dto";
 import type { ApprovalDecision } from "@/lib/types";
@@ -8,6 +9,7 @@ import { EmailPreview } from "./EmailPreview";
 import { ParseSwimlane } from "./ParseSwimlane";
 import { ScoreBreakdown } from "./ScoreBreakdown";
 import { FitBadge, StageBadge } from "./StageBadge";
+import { isQuotaFailure } from "./usage";
 
 const TABS = [
   { key: "overview", label: "Overview" },
@@ -126,7 +128,21 @@ export function CandidateDrawer({
         </div>
 
         {app.stage === "FAILED" && (
-          <p className="mt-3 rounded-md bg-red-50 p-2 text-sm text-red-800">{app.failureReason ?? "Processing failed"}</p>
+          <p className="mt-3 rounded-md bg-red-50 p-2 text-sm text-red-800">
+            {app.failureReason ?? "Processing failed"}
+            {isQuotaFailure(app.failureReason) && (
+              <>
+                {app.failureReason?.endsWith(".") ? " " : ". "}
+                <Link
+                  href="/dashboard/billing"
+                  className="font-medium underline underline-offset-2 hover:text-red-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600"
+                >
+                  Upgrade to Pro
+                </Link>
+                , then use Retry on the card to resume.
+              </>
+            )}
+          </p>
         )}
         {app.stage === "REJECTED" && app.rejectionReason && (
           <p className="mt-3 rounded-md bg-slate-100 p-2 text-sm text-slate-700">Rejected: {app.rejectionReason}</p>

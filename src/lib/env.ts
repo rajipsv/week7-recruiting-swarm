@@ -21,6 +21,11 @@ export const isSendgridWebhookConfigured = () => has("SENDGRID_WEBHOOK_PUBLIC_KE
  * pairs the function's OIDC token with BLOB_STORE_ID on its own.
  */
 export const isBlobConfigured = () => has("BLOB_READ_WRITE_TOKEN") || has("BLOB_STORE_ID");
+/** Razorpay server API (subscriptions). Fixture mode fakes it. */
+export const isRazorpayConfigured = () =>
+  !isFixtureMode() && has("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_PRO_PLAN_ID");
+/** Razorpay webhook signature secret (set in Dashboard → Webhooks). Not affected by fixture mode. */
+export const isRazorpayWebhookConfigured = () => has("RAZORPAY_WEBHOOK_SECRET");
 /** Google Calendar goes through the recruiter's Clerk Google OAuth token. */
 export const isCalendarConfigured = () => !isFixtureMode() && isClerkConfigured();
 

@@ -1,10 +1,12 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, Loader2, RotateCw } from "lucide-react";
 import type { ApplicationDTO } from "@/lib/dto";
 import { ACTIVE_STAGES } from "@/lib/stages";
 import { FitBadge, StageBadge } from "./StageBadge";
 import { cn } from "@/lib/utils";
+import { isQuotaFailure } from "./usage";
 
 export function ApplicationCard({
   app,
@@ -58,6 +60,17 @@ export function ApplicationCard({
             <AlertTriangle size={12} className="mt-0.5 shrink-0" />
             <span>{app.failureReason ?? "Processing failed"}</span>
           </p>
+          {isQuotaFailure(app.failureReason) && (
+            <p className="mt-1">
+              <Link
+                href="/dashboard/billing"
+                className="font-medium underline underline-offset-2 hover:text-red-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600"
+              >
+                Upgrade to Pro
+              </Link>{" "}
+              then retry.
+            </p>
+          )}
           <button
             type="button"
             disabled={retrying}

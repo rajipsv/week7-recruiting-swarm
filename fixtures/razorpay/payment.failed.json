@@ -1,0 +1,47 @@
+{
+  "entity": "event",
+  "account_id": "acc_test_Recruit01AB",
+  "event": "payment.failed",
+  "contains": [
+    "payment"
+  ],
+  "payload": {
+    "payment": {
+      "entity": {
+        "id": "pay_test_Failed01ABCD",
+        "entity": "payment",
+        "amount": 99900,
+        "currency": "INR",
+        "status": "failed",
+        "order_id": null,
+        "invoice_id": "inv_test_Pro01ABCDEFG",
+        "international": false,
+        "method": "card",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": false,
+        "description": "Pro plan",
+        "card_id": "card_test_Visa01ABCDE",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": "recruiter@example.com",
+        "contact": "+919000090000",
+        "customer_id": "cust_test_Rec01ABCDEFG",
+        "token_id": "token_test_Pro01ABCD",
+        "notes": {
+          "ownerId": "user_seed_free_limit"
+        },
+        "fee": null,
+        "tax": null,
+        "error_code": "BAD_REQUEST_ERROR",
+        "error_description": "Payment failed due to insufficient funds.",
+        "error_source": "customer",
+        "error_step": "payment_authorization",
+        "error_reason": "insufficient_funds",
+        "created_at": 1799798880
+      }
+    }
+  },
+  "created_at": 1799798900
+}

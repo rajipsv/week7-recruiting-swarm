@@ -5,6 +5,7 @@ An agentic hiring pipeline: **resume → structured profile → fit score agains
 - [problem-statement.md](problem-statement.md): the W07 brief.
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md): architecture, data model, build phases.
 - [docs/CONTRACTS.md](docs/CONTRACTS.md): module signatures and behaviour rules.
+- [docs/BILLING.md](docs/BILLING.md): Free/Pro billing setup and test runbook; [docs/BILLING_CONTRACTS.md](docs/BILLING_CONTRACTS.md): billing module contracts.
 
 ## Architecture
 
@@ -48,7 +49,7 @@ Every step re-reads its row and short-circuits when the application is already p
 npm install
 cp .env.example .env.local        # then fill in, or pull: vercel env pull .env.local
 npm run db:deploy                 # applies migrations (pgvector + HNSW)
-npm run db:seed                   # 2 sample jobs for the E2E recruiter
+npm run db:seed                   # 2 sample jobs, Free/Pro plans, 3 demo recruiters with usage
 npm run dev
 ```
 
@@ -59,11 +60,28 @@ Useful flags in `.env.local`:
 
 Regenerate the synthetic resume PDFs with `npm run fixtures:pdf`. The people in `fixtures/` are fictional.
 
+## Billing (Free/Pro)
+
+Recruiters pay for the Claude tokens the pipeline spends on them. Payments go through Razorpay subscriptions; usage and quota live in Postgres.
+
+| Plan | Price | Claude tokens per month |
+|---|---|---|
+| Free | ₹0 | 200,000 (about 16 resumes) |
+| Pro | ₹999 / month | 5,000,000 (about 400 resumes) |
+
+- Every Claude call (resume parse, outreach draft) records a `UsageEvent` and adds its input + output tokens to the recruiter's `UsagePeriod`. Voyage embeddings are recorded with 0 billed tokens.
+- Before work starts, an upload reserves an estimate of 12,000 tokens per resume. If that would go over the quota, the API returns `402 QUOTA_EXCEEDED` and the dashboard shows an **Upgrade to Pro** link. The pipeline also checks before each Claude call; an application stopped there shows "Monthly token limit reached" and can be retried after upgrading.
+- Free periods are UTC calendar months. Pro periods follow the Razorpay billing cycle. A new period starts at 0; there is no reset job.
+- Free is only a row in our `Plan` table, because Razorpay does not allow zero-amount plans. Pro is a Razorpay plan created with `npm run razorpay:setup`.
+- The Razorpay webhook (`/api/razorpay/webhook`) is the source of truth for the tier: checkout alone does not make anyone Pro.
+
+Setup, webhook configuration, seeded demo users and how to test each step: [docs/BILLING.md](docs/BILLING.md). Module contracts: [docs/BILLING_CONTRACTS.md](docs/BILLING_CONTRACTS.md).
+
 ## Tests
 
 ```bash
 npm test               # Vitest unit tests (run from a C:/ path on Windows, not c:/)
-npm run test:e2e       # Playwright: upload → approve → book, and reject (needs DATABASE_URL)
+npm run test:e2e       # Playwright: upload → approve → book, reject, and the Free quota block (needs DATABASE_URL)
 ```
 
 ## Deploy (Vercel)
@@ -78,5 +96,9 @@ The project is linked as `recruiting-swarm`. The `vercel-build` script runs `pri
 | `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY` | for real parsing/scoring | fixture behaviour without them |
 | `SENDGRID_API_KEY`, `SENDGRID_FROM`, `SENDGRID_WEBHOOK_PUBLIC_KEY` | key and sender for real email; webhook key for delivery tracking | without the key and a verified sender, approved applications fail with "Email is not set up". `FIXTURE_MODE=1` logs emails instead |
 | `APP_URL` | no | defaults to the Vercel production / preview URL |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | for billing | Razorpay API keys (test mode keys start with `rzp_test_`). Without them, Upgrade is disabled with an explanation |
+| `RAZORPAY_PRO_PLAN_ID` | for billing | the Pro plan id printed by `npm run razorpay:setup` |
+| `RAZORPAY_WEBHOOK_SECRET` | for billing | the secret you type when creating the webhook in the Razorpay Dashboard; unsigned or wrongly signed webhooks get 401 |
+| `NEXT_PUBLIC_RAZORPAY_KEY_ID` | for billing | same value as `RAZORPAY_KEY_ID` (public; used by checkout) |
 
 Google Calendar needs custom Google OAuth credentials on the Clerk Google connection, with the `calendar.events` and `calendar.freebusy` scopes. Clerk's shared development credentials cannot return Google tokens, so without custom credentials an approved application fails before the invite is sent. Recruiters who linked Google before the switch must connect it again. Set `FIXTURE_MODE=1` to demo scheduling without Google (this also turns Anthropic, Voyage and SendGrid into fixtures).

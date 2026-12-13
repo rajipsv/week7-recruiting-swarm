@@ -15,6 +15,7 @@
     "db:deploy": "dotenv -e .env.local -- prisma migrate deploy",
     "db:seed": "dotenv -e .env.local -- tsx prisma/seed.ts",
     "fixtures:pdf": "tsx scripts/make-fixture-pdfs.ts",
+    "razorpay:setup": "dotenv -e .env.local -- tsx scripts/razorpay-setup.ts",
     "postinstall": "prisma generate",
     "vercel-build": "prisma generate && prisma migrate deploy && next build"
   },
@@ -32,6 +33,7 @@
     "googleapis": "^190.0.0",
     "lucide-react": "^1.84.0",
     "next": "^16.4.6",
+    "razorpay": "2.9.8",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "swr": "^2.5.1",
